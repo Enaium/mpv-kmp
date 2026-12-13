@@ -55,16 +55,28 @@ private class WebMPVClient(externalVideo: HTMLVideoElement?) :
     private val video: HTMLVideoElement = externalVideo ?: newVideoElement()
 
     private val listeners = mutableListOf<Pair<String, (Event) -> Unit>>()
-    private val observers = linkedMapOf<Long, Observer>()
+    private val observers = mutableListOf<Observer>()
     private val lastValues = linkedMapOf<Long, MPVNode?>()
+    private var nextObserverId = 0L
     private var logLevel = "no"
 
-    private data class Observer(val name: String, val format: MPVFormat)
+    private data class Observer(
+        val key: Long,
+        val name: String,
+        val format: MPVFormat,
+        val replyUserdata: Long,
+    )
 
     override val clientName: String get() = "web"
 
     override fun initialize() {
         requireOpen()
+        // Registering listeners twice would duplicate every event and leak
+        // callbacks. Check before mutating the element, not only in
+        // markInitialized() after all listeners are installed.
+        check(state == MPVState.CREATED) {
+            "MPVClient.initialize() called in state $state"
+        }
         video.playsInline = true
         video.preload = "auto"
         listen("loadstart") { emit(MPVEvent.StartFile(0L)) }
@@ -256,16 +268,20 @@ private class WebMPVClient(externalVideo: HTMLVideoElement?) :
 
     override fun observeProperty(name: String, replyUserdata: Long, format: MPVFormat): Long {
         requireOpen()
-        observers[replyUserdata] = Observer(name, format)
-        lastValues.remove(replyUserdata)
-        notifyObserver(replyUserdata)
+        val observer = Observer(nextObserverId++, name, format, replyUserdata)
+        observers += observer
+        notifyObserver(observer)
         return replyUserdata
     }
 
     override fun unobserveProperty(replyUserdata: Long) {
         requireOpen()
-        observers.remove(replyUserdata)
-        lastValues.remove(replyUserdata)
+        // libmpv removes every observation sharing this userdata (0 matches
+        // all default-argument observations).
+        observers.removeAll { it.replyUserdata == replyUserdata }
+        lastValues.keys.removeAll { key ->
+            observers.none { it.key == key }
+        }
     }
 
     override fun requestLogMessages(level: String) {
@@ -299,19 +315,25 @@ private class WebMPVClient(externalVideo: HTMLVideoElement?) :
     }
 
     private fun notifyObservers() {
-        observers.keys.toList().forEach(::notifyObserver)
+        observers.toList().forEach(::notifyObserver)
     }
 
-    private fun notifyObserver(id: Long) {
-        val observer = observers[id] ?: return
+    private fun notifyObserver(observer: Observer) {
         val value = try {
             readProperty(observer.name)?.let { coerce(it, observer.format) }
         } catch (_: MPVException) {
             null
         }
-        if (lastValues[id] != value) {
-            lastValues[id] = value
-            emit(MPVEvent.PropertyChange(observer.name, value, observer.format, id))
+        if (lastValues[observer.key] != value) {
+            lastValues[observer.key] = value
+            emit(
+                MPVEvent.PropertyChange(
+                    observer.name,
+                    value,
+                    observer.format,
+                    observer.replyUserdata,
+                ),
+            )
         }
     }
 

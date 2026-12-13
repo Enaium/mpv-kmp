@@ -29,8 +29,11 @@ android {
         ?: providers.gradleProperty("mpv.android.libs.dir").orNull
     val mpvLibsRoot = providedMpvLibs?.let(::File)
         ?: rootProject.layout.buildDirectory.dir("mpv-android-libs").get().asFile
-    sourceSets["main"].jniLibs.srcDir(mpvLibsRoot)
     if (providedMpvLibs == null) {
+        // The fetched tree reaches the APK through this source dir. An
+        // explicit tree is already packaged by :android-jvm; adding it here
+        // would create duplicate lib/<abi>/*.so entries.
+        sourceSets["main"].jniLibs.srcDir(mpvLibsRoot)
         tasks.named("preBuild") {
             dependsOn(rootProject.tasks.named("fetchAndroidMpvLibs"))
         }

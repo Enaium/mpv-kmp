@@ -42,10 +42,11 @@ enum class MPVFormat(val id: Int) {
 /** Reason for a [MPVEvent.EndFile] event (`mpv_end_file_reason`). */
 enum class MPVEndFileReason(val id: Int) {
     EOF(0),
-    STOP(1),
-    QUIT(2),
-    ERROR(3),
-    REDIRECT(4),
+    // 1 is unused in mpv_end_file_reason.
+    STOP(2),
+    QUIT(3),
+    ERROR(4),
+    REDIRECT(5),
     UNKNOWN(-1);
 
     companion object {

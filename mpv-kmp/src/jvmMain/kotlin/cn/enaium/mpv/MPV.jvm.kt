@@ -27,6 +27,7 @@ internal class JvmMPVClient(initialHandle: Long) :
     private var running = true
 
     private var pumpThread: Thread? = null
+    private val renderContexts = java.util.concurrent.ConcurrentHashMap.newKeySet<JvmMPVRenderContext>()
 
     override val clientName: String
         get() {
@@ -41,6 +42,9 @@ internal class JvmMPVClient(initialHandle: Long) :
 
     override fun initialize() {
         requireOpen()
+        check(state == MPVState.CREATED) {
+            "MPVClient.initialize() called in state $state"
+        }
         checkMpvError(Jni.nativeInitialize(handle), "initialize")
         markInitialized()
         startEventPump()
@@ -132,6 +136,13 @@ internal class JvmMPVClient(initialHandle: Long) :
     ): MPVRenderContext {
         requireInitialized()
         require(width > 0 && height > 0) { "Render target must have a positive size" }
+        require(
+            width <= Int.MAX_VALUE / 4 &&
+                height <= Int.MAX_VALUE / 4 &&
+                width.toLong() * height <= Int.MAX_VALUE / 4,
+        ) {
+            "Render target is too large: ${width}x$height"
+        }
         val result = Jni.nativeCreateRenderContext(handle, width, height, format.mpvName)
         val error = (result[0] as Number).toInt()
         if (error < 0) {
@@ -142,20 +153,58 @@ internal class JvmMPVClient(initialHandle: Long) :
         }
         val context = (result.getOrNull(1) as? Number)?.toLong()
             ?: throw MPVException(MPVError.GENERIC, "createRenderContext returned no handle")
-        return JvmMPVRenderContext(context, width, height, format)
+        val renderContext = JvmMPVRenderContext(context, width, height, format)
+        renderContext.onClose = { renderContexts.remove(renderContext) }
+        renderContexts += renderContext
+        return renderContext
     }
 
     override fun stopEventPumpAndDestroy() {
         running = false
         val thread = pumpThread
+        pumpThread = null
         if (thread != null) {
             Jni.nativeWakeup(handle)
-            thread.join(1_000)
-            pumpThread = null
+            if (Thread.currentThread() === thread) {
+                // close() from an event collector running inline on the pump
+                // thread: joining ourselves would time out, and destroying the
+                // handle while the pump is alive is a use-after-free.
+                spawnCloser(thread)
+                return
+            }
+            try {
+                thread.join()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                spawnCloser(thread)
+                return
+            }
         }
+        destroyResources()
+    }
+
+    private fun spawnCloser(thread: Thread) {
+        Thread({
+            try {
+                thread.join()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            destroyResources()
+        }, "mpv-kmp-close").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun destroyResources() {
+        // Render contexts must be released before mpv_terminate_destroy.
+        renderContexts.toList().forEach { runCatching { it.close() } }
+        renderContexts.clear()
         emit(MPVEvent.Shutdown)
-        Jni.nativeTerminateDestroy(handle)
+        val nativeHandle = handle
         handle = 0
+        if (nativeHandle != 0L) Jni.nativeTerminateDestroy(nativeHandle)
     }
 
     private fun startEventPump() {

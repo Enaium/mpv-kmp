@@ -15,13 +15,17 @@
  * along with this program; if not, see <https://www.gnu.org/licenses/>.
  */
 
-@file:OptIn(ExperimentalForeignApi::class)
+@file:OptIn(
+    ExperimentalForeignApi::class,
+    kotlin.concurrent.atomics.ExperimentalAtomicApi::class,
+)
 
 package cn.enaium.mpv
 
 import cnames.structs.mpv_handle
 import cnames.structs.mpv_render_context
 import kotlinx.cinterop.*
+import kotlin.concurrent.atomics.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,7 +33,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import mpv.*
 import platform.posix.LC_NUMERIC
 import platform.posix.setlocale
@@ -42,6 +45,7 @@ private class NativeMPVClient(
     private var handle: CPointer<mpv_handle>? = handle
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var pump: Job? = null
+    private val renderContexts = AtomicReference<List<NativeMPVRenderContext>>(emptyList())
 
     private fun requireHandle(): CPointer<mpv_handle> =
         handle ?: throw IllegalStateException("MPVClient is closed")
@@ -56,6 +60,9 @@ private class NativeMPVClient(
 
     override fun initialize() {
         requireOpen()
+        check(state == MPVState.CREATED) {
+            "MPVClient.initialize() called in state $state"
+        }
         checkMpvError(mpv_initialize(requireHandle()), "initialize")
         markInitialized()
         startEventPump()
@@ -210,20 +217,68 @@ private class NativeMPVClient(
     ): MPVRenderContext {
         requireInitialized()
         require(width > 0 && height > 0) { "Render target must have a positive size" }
-        return NativeMPVRenderContext(requireHandle(), width, height, format)
+        require(
+            width <= Int.MAX_VALUE / 4 &&
+                height <= Int.MAX_VALUE / 4 &&
+                width.toLong() * height <= Int.MAX_VALUE / 4,
+        ) {
+            "Render target is too large: ${width}x$height"
+        }
+        val context = NativeMPVRenderContext(requireHandle(), width, height, format)
+        context.onClose = { untrackRenderContext(context) }
+        trackRenderContext(context)
+        return context
     }
 
     override fun stopEventPumpAndDestroy() {
         // Wake the blocking wait so the pump exits within one poll interval,
-        // then join before destroying the handle: mpv_wait_event must never
-        // run against a destroyed client.
+        // then destroy the handle only after the pump has completed:
+        // mpv_wait_event must never run against a destroyed client.
         handle?.let { mpv_wakeup(it) }
-        scope.cancel()
-        pump?.let { job -> runBlocking { job.join() } }
+        val job = pump
         pump = null
+        scope.cancel()
+        if (job == null || job.isCompleted) {
+            destroyResources()
+        } else {
+            // invokeOnCompletion also runs when close() is called from an
+            // event collector running inline on the pump, where joining the
+            // pump would deadlock.
+            job.invokeOnCompletion { destroyResources() }
+        }
+    }
+
+    private fun destroyResources() {
+        // Render contexts must be released before mpv_terminate_destroy.
+        drainRenderContexts().forEach { runCatching { it.close() } }
         emit(MPVEvent.Shutdown)
-        handle?.let { mpv_terminate_destroy(it) }
+        val nativeHandle = handle
         handle = null
+        nativeHandle?.let { mpv_terminate_destroy(it) }
+    }
+
+    private fun trackRenderContext(context: NativeMPVRenderContext) {
+        while (true) {
+            val current = renderContexts.load()
+            if (renderContexts.compareAndSet(current, current + context)) return
+        }
+    }
+
+    private fun untrackRenderContext(context: NativeMPVRenderContext) {
+        while (true) {
+            val current = renderContexts.load()
+            if (current.none { it === context }) return
+            val updated = current.filterNot { it === context }
+            if (renderContexts.compareAndSet(current, updated)) return
+        }
+    }
+
+    private fun drainRenderContexts(): List<NativeMPVRenderContext> {
+        while (true) {
+            val current = renderContexts.load()
+            if (current.isEmpty()) return emptyList()
+            if (renderContexts.compareAndSet(current, emptyList())) return current
+        }
     }
 
     private fun startEventPump() {
@@ -354,8 +409,13 @@ private fun mpv_event_property.readPropertyValue(): MPVNode? {
     val ptr = data ?: return null
     return when (fmt) {
         MPVFormat.NONE -> null
-        MPVFormat.NODE, MPVFormat.NODE_ARRAY, MPVFormat.NODE_MAP, MPVFormat.BYTE_ARRAY ->
+        MPVFormat.NODE, MPVFormat.NODE_ARRAY, MPVFormat.NODE_MAP ->
             ptr.reinterpret<mpv_node>().pointed.toMPVNode()
+
+        MPVFormat.BYTE_ARRAY -> {
+            val array = ptr.reinterpret<mpv_byte_array>().pointed
+            MPVNode.BytesValue(array.copyBytes())
+        }
 
         MPVFormat.STRING, MPVFormat.OSD_STRING ->
             ptr.reinterpret<CPointerVar<ByteVar>>().pointed.value?.toKString()?.let(MPVNode::Text)
@@ -364,6 +424,12 @@ private fun mpv_event_property.readPropertyValue(): MPVNode? {
         MPVFormat.INT64 -> MPVNode.Int64(ptr.reinterpret<LongVar>().pointed.value)
         MPVFormat.DOUBLE -> MPVNode.DoubleValue(ptr.reinterpret<DoubleVar>().pointed.value)
     }
+}
+
+private fun mpv_byte_array.copyBytes(): ByteArray {
+    val length = size.toLong().coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+    val bytes = data?.reinterpret<ByteVar>()
+    return if (bytes == null || length == 0) ByteArray(0) else bytes.readBytes(length)
 }
 
 private fun mpv_node.toMPVNode(): MPVNode = when (MPVFormat.fromId(format.toInt())) {
@@ -397,12 +463,7 @@ private fun mpv_node.toMPVNode(): MPVNode = when (MPVFormat.fromId(format.toInt(
         MPVNode.MapValue(entries)
     }
 
-    MPVFormat.BYTE_ARRAY -> {
-        val array = u.ba?.pointed
-        val size = array?.size?.toInt() ?: 0
-        val data = array?.data?.reinterpret<ByteVar>()
-        MPVNode.BytesValue(if (data == null || size <= 0) ByteArray(0) else data.readBytes(size))
-    }
+    MPVFormat.BYTE_ARRAY -> MPVNode.BytesValue(u.ba?.pointed?.copyBytes() ?: ByteArray(0))
 
     MPVFormat.NODE -> MPVNode.None
 }
@@ -517,6 +578,9 @@ private class NativeMPVRenderContext(
     private val byteCount = width * height * 4
     private val buffer = nativeHeap.allocArray<ByteVar>(byteCount)
 
+    /** Called exactly once when the native context is released. */
+    internal var onClose: (() -> Unit)? = null
+
     override fun update(): Boolean {
         val ctx = context ?: return false
         return (mpv_render_context_update(ctx).toInt() and MPV_RENDER_UPDATE_FRAME) != 0
@@ -566,8 +630,13 @@ private class NativeMPVRenderContext(
     override fun close() {
         val ctx = context ?: return
         context = null
-        mpv_render_context_free(ctx)
-        nativeHeap.free(buffer)
+        try {
+            mpv_render_context_free(ctx)
+            nativeHeap.free(buffer)
+        } finally {
+            onClose?.invoke()
+            onClose = null
+        }
     }
 
     private companion object {

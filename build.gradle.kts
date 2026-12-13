@@ -14,7 +14,7 @@ plugins {
 allprojects {
     group = "cn.enaium.mpv"
     // <kmp version>-fixed.<pinned upstream library version>
-    version = "1.0.0-fixed.0.42.0"
+    version = "1.0.1-fixed.0.42.0"
 }
 
 // ==================== Android example runtime ====================

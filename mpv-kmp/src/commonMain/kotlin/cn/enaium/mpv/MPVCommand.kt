@@ -49,7 +49,7 @@ object MPVProperty {
     const val SEEKABLE = "seekable"
     const val EOF_REACHED = "eof-reached"
     const val IDLE_ACTIVE = "idle-active"
-    const val PAUSE_FOR_CACHE = "pause-for-cache"
+    const val PAUSE_FOR_CACHE = "paused-for-cache"
     const val VIDEO_FORMAT = "video-format"
     const val AUDIO_CODEC = "audio-codec-name"
     const val CHAPTER = "chapter"

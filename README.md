@@ -2,7 +2,7 @@
 
 Kotlin Multiplatform bindings for [libmpv](https://github.com/mpv-player/mpv), pinned to **mpv 0.42.0** (`b0841e8c4d156b8403dc1876c4cbd9011eb583f3`).
 
-Library version: **`1.0.0-fixed.0.42.0`** (`<kmp-version>-fixed.<libmpv-version>`).
+Library version: **`1.0.1-fixed.0.42.0`** (`<kmp-version>-fixed.<libmpv-version>`).
 
 The client API (`mpv/client.h`, API version 2.6) is exposed through one common
 Kotlin API on JVM, Android, macOS, Linux, Windows, the four Android NDKs and
@@ -77,17 +77,19 @@ ninja -C build/libmpv install
 
 `mpv/ci/build-macos.sh`, `mpv/ci/build-msys2.sh` and
 `mpv/ci/build-mingw64.sh` are upstream's own per-platform build scripts.
-Android libmpv builds need the NDK and a cross file; place the resulting
-`libmpv.so` per ABI and pass the tree to the AAR build:
+Android libmpv builds need the NDK and a cross file; place `libmpv.so` and all
+of its runtime `.so` dependencies per ABI and pass the tree to the AAR build:
 
 ```bash
 MPV_ANDROID_LIBS_DIR=/path/to/libmpv-android ./gradlew :android-jvm:assembleRelease
-# /path/to/libmpv-android/arm64-v8a/libmpv.so, armeabi-v7a/, x86/, x86_64/
+# /path/to/libmpv-android/{arm64-v8a,armeabi-v7a,x86,x86_64}/*.so
 ```
 
 Without `MPV_ANDROID_LIBS_DIR` the AAR still ships the four `libmpv_jni.so`
-bridges; the consuming app must provide `libmpv.so` itself (for example in its
-own `jniLibs`). The bridge is safe to ship either way because loading is lazy.
+bridges; the consuming app must provide libmpv and its runtime `.so` files
+itself (for example in its own `jniLibs`). When the property is set, every
+`.so` in each ABI directory (except `libmpv_jni.so`/`libplayer.so`) is packaged.
+The bridge is safe to ship either way because loading is lazy.
 
 The example APKs are self-contained: their Gradle builds use a pinned
 [mpv-android](https://github.com/mpv-android/mpv-android) universal release
@@ -104,6 +106,8 @@ pinned 0.42.0 submodule when an exact-version runtime is required.
 ```kotlin
 import cn.enaium.mpv.*
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.launch
 
 fun main() = kotlinx.coroutines.runBlocking {
     MPV.create {
@@ -111,23 +115,29 @@ fun main() = kotlinx.coroutines.runBlocking {
         setOption("hwdec", "auto-safe")
     }.use { player ->
         player.initialize()
-        player.observeProperty(MPVProperty.TIME_POS, 1L, MPVFormat.DOUBLE)
+        val events = launch {
+            player.events
+                .takeWhile { it !is MPVEvent.EndFile }
+                .collect { event ->
+                    when (event) {
+                        is MPVEvent.FileLoaded ->
+                            println("duration: ${player.getPropertyDouble(MPVProperty.DURATION)}")
 
-        player.command("loadfile", "video.mp4")
+                        is MPVEvent.PropertyChange ->
+                            println("${event.name} = ${event.value}")
 
-        player.events.collect { event ->
-            when (event) {
-                is MPVEvent.FileLoaded ->
-                    println("duration: ${player.getPropertyDouble(MPVProperty.DURATION)}")
-
-                is MPVEvent.PropertyChange ->
-                    println("${event.name} = ${event.value}")
-
-                is MPVEvent.EndFile ->
-                    println("ended: ${event.reason}")
-
-                else -> Unit
-            }
+                        else -> Unit
+                    }
+                }
+            println("playback ended")
+        }
+        // Subscribe before loading: events are not replayed.
+        try {
+            player.observeProperty(MPVProperty.TIME_POS, 1L, MPVFormat.DOUBLE)
+            player.command("loadfile", "video.mp4")
+            events.join()
+        } finally {
+            events.cancel()
         }
     }
 }
@@ -308,7 +318,7 @@ events). Both need a host libmpv (`brew install mpv` on macOS).
 
 | Artifact | Contents |
 |---|---|
-| `cn.enaium.mpv:mpv-kmp:1.0.0-fixed.0.42.0` | common API, native klibs, JVM/wasm variants |
+| `cn.enaium.mpv:mpv-kmp:1.0.1-fixed.0.42.0` | common API, native klibs, JVM/wasm variants |
 | `cn.enaium.mpv:mpv-kmp-jni-jvm-linux-x86_64` | `libmpv_jni.so` |
 | `cn.enaium.mpv:mpv-kmp-jni-jvm-linux-aarch64` | `libmpv_jni.so` |
 | `cn.enaium.mpv:mpv-kmp-jni-jvm-darwin-x86_64` | `libmpv_jni.dylib` |
@@ -330,7 +340,7 @@ The wasmJs target also builds a standalone Kotlin/Wasm executable with
 stages the compiled `.mjs`, `.wasm`, TypeScript declarations, LICENSE, and a
 generated npm README in `mpv-kmp/build/npm`; `:mpv-kmp:publishWasmNpm` uploads
 it. Examples are not published to npm. The npm version is the project version
-verbatim (`1.0.0-fixed.0.42.0`). Provide the token with
+verbatim (`1.0.1-fixed.0.42.0`). Provide the token with
 `-Pnpm.publish.key=<token>`, `npm.publish.key` in
 `~/.gradle/gradle.properties`, or `NODE_AUTH_TOKEN`. Use
 `-Pnpm.provenance=true` from CI and `-Pnpm.publish.dryRun=true` to validate the

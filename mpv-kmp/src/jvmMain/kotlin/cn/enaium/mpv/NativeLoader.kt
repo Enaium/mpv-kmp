@@ -39,6 +39,11 @@ internal object NativeLoader {
             null
         } catch (e: UnsatisfiedLinkError) {
             e
+        } catch (e: IllegalStateException) {
+            // 32-bit Android reports os.arch as armv7l/i686, which has no
+            // desktop classifier; the AAR supplies the library through
+            // System.loadLibrary() instead.
+            e
         }
         if (resourceError == null) return
 

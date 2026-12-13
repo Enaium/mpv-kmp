@@ -27,6 +27,9 @@ internal class JvmMPVRenderContext(
 
     private val pixels = ByteArray(width * height * 4)
 
+    /** Called exactly once when the native context is released. */
+    internal var onClose: (() -> Unit)? = null
+
     override fun update(): Boolean {
         if (handle == 0L) return false
         return (Jni.nativeRenderUpdate(handle) and MPV_RENDER_UPDATE_FRAME) != 0
@@ -45,8 +48,14 @@ internal class JvmMPVRenderContext(
 
     override fun close() {
         if (handle == 0L) return
-        Jni.nativeFreeRenderContext(handle)
+        val nativeHandle = handle
         handle = 0
+        try {
+            Jni.nativeFreeRenderContext(nativeHandle)
+        } finally {
+            onClose?.invoke()
+            onClose = null
+        }
     }
 
     private companion object {

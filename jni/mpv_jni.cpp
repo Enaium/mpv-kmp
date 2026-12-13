@@ -34,6 +34,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <climits>
 #include <clocale>
 #include <cstring>
 #include <deque>
@@ -152,25 +153,30 @@ std::u16string utf8ToUtf16(const char *input) {
     std::u16string out;
     if (!input) return out;
     auto *s = reinterpret_cast<const unsigned char *>(input);
-    while (*s) {
+    const size_t length = std::strlen(input);
+    size_t i = 0;
+    while (i < length) {
         uint32_t c;
-        if (s[0] < 0x80) {
-            c = s[0];
-            s += 1;
-        } else if ((s[0] & 0xE0) == 0xC0 && (s[1] & 0xC0) == 0x80) {
-            c = ((s[0] & 0x1F) << 6) | (s[1] & 0x3F);
-            s += 2;
-        } else if ((s[0] & 0xF0) == 0xE0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80) {
-            c = ((s[0] & 0x0F) << 12) | ((s[1] & 0x3F) << 6) | (s[2] & 0x3F);
-            s += 3;
-        } else if ((s[0] & 0xF8) == 0xF0 && (s[1] & 0xC0) == 0x80 &&
-                   (s[2] & 0xC0) == 0x80 && (s[3] & 0xC0) == 0x80) {
-            c = ((s[0] & 0x07) << 18) | ((s[1] & 0x3F) << 12) |
-                ((s[2] & 0x3F) << 6) | (s[3] & 0x3F);
-            s += 4;
+        if (s[i] < 0x80) {
+            c = s[i];
+            i += 1;
+        } else if ((s[i] & 0xE0) == 0xC0 && i + 1 < length &&
+                   (s[i + 1] & 0xC0) == 0x80) {
+            c = ((s[i] & 0x1F) << 6) | (s[i + 1] & 0x3F);
+            i += 2;
+        } else if ((s[i] & 0xF0) == 0xE0 && i + 2 < length &&
+                   (s[i + 1] & 0xC0) == 0x80 && (s[i + 2] & 0xC0) == 0x80) {
+            c = ((s[i] & 0x0F) << 12) | ((s[i + 1] & 0x3F) << 6) | (s[i + 2] & 0x3F);
+            i += 3;
+        } else if ((s[i] & 0xF8) == 0xF0 && i + 3 < length &&
+                   (s[i + 1] & 0xC0) == 0x80 && (s[i + 2] & 0xC0) == 0x80 &&
+                   (s[i + 3] & 0xC0) == 0x80) {
+            c = ((s[i] & 0x07) << 18) | ((s[i + 1] & 0x3F) << 12) |
+                ((s[i + 2] & 0x3F) << 6) | (s[i + 3] & 0x3F);
+            i += 4;
         } else {
             c = 0xFFFD;
-            s += 1;
+            i += 1;
         }
         if (c > 0xFFFF) {
             c -= 0x10000;
@@ -284,6 +290,9 @@ jobject nodeToJava(JNIEnv *env, const mpv_node &node) {
         }
         case MPV_FORMAT_BYTE_ARRAY: {
             const mpv_byte_array *array = node.u.ba;
+            if (array && array->size > static_cast<size_t>(INT_MAX)) {
+                return nullptr;
+            }
             jsize size = array ? static_cast<jsize>(array->size) : 0;
             jbyteArray result = env->NewByteArray(size);
             if (size > 0) {
@@ -533,9 +542,17 @@ jobjectArray propertyPayload(JNIEnv *env, const mpv_event_property *property) {
         case MPV_FORMAT_NODE:
         case MPV_FORMAT_NODE_ARRAY:
         case MPV_FORMAT_NODE_MAP:
-        case MPV_FORMAT_BYTE_ARRAY:
             value = nodeToJava(env, *static_cast<mpv_node *>(property->data));
             break;
+        case MPV_FORMAT_BYTE_ARRAY: {
+            // Property events expose mpv_byte_array directly; treating it as
+            // an mpv_node reads the size field as a format tag.
+            mpv_node byteNode{};
+            byteNode.format = MPV_FORMAT_BYTE_ARRAY;
+            byteNode.u.ba = static_cast<mpv_byte_array *>(property->data);
+            value = nodeToJava(env, byteNode);
+            break;
+        }
         default:
             break;
     }
@@ -1030,7 +1047,9 @@ JNIEXPORT jobjectArray JNICALL Java_cn_enaium_mpv_Jni_nativeCreateRenderContext(
         !g_api.render_context_report_swap) {
         return errorAndValue(env, MPV_ERROR_UNSUPPORTED, nullptr);
     }
-    if (width <= 0 || height <= 0) {
+    if (width <= 0 || height <= 0 ||
+        width > INT_MAX / 4 || height > INT_MAX / 4 ||
+        static_cast<long long>(width) * height > INT_MAX / 4) {
         return errorAndValue(env, MPV_ERROR_INVALID_PARAMETER, nullptr);
     }
 

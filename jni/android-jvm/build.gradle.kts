@@ -1,9 +1,9 @@
 /*
  * Android library packaging the per-ABI libmpv_jni bridge for the four
- * Android ABIs. libmpv itself is not bundled (its FFmpeg/libass/libplacebo
- * stack must match the application's licensing and size constraints); point
- * MPV_ANDROID_LIBS_DIR at a directory containing <abi>/libmpv.so to include
- * it, and NativeLoader will dlopen it from the APK's native library directory.
+ * Android ABIs. libmpv itself is not bundled by default (its
+ * FFmpeg/libass/libplacebo stack must match the application's licensing and
+ * size constraints); point MPV_ANDROID_LIBS_DIR at a directory containing
+ * one subdirectory per ABI with libmpv and its runtime .so files.
  */
 import org.gradle.internal.os.OperatingSystem
 
@@ -118,7 +118,8 @@ android {
 val jniSourceDir = rootProject.file("jni").absolutePath
 val generatedJniLibs = layout.buildDirectory.dir("generated/jniLibs")
 
-// Optional prebuilt libmpv.so tree, laid out as <abi>/libmpv.so.
+// Optional prebuilt runtime tree: one directory per ABI containing
+// libmpv.so and every dependency it loads.
 val prebuiltLibmpvDir: File? =
     (System.getenv("MPV_ANDROID_LIBS_DIR")
         ?: providers.gradleProperty("mpv.android.libs.dir").orNull)
@@ -153,11 +154,16 @@ abstract class PrepareJniLibsTask : DefaultTask() {
             dstDir.mkdirs()
             src.copyTo(File(dstDir, "libmpv_jni.so"), overwrite = true)
             externalLibmpvDir.orNull?.let { directory ->
-                val external = directory.asFile
-                val libmpv = File(external, "$abi/libmpv.so")
-                if (libmpv.isFile) {
-                    libmpv.copyTo(File(dstDir, "libmpv.so"), overwrite = true)
-                }
+                // libmpv depends on FFmpeg/libplacebo/etc; a tree containing
+                // only libmpv.so is not loadable on Android.
+                File(directory.asFile, abi).listFiles()
+                    ?.filter {
+                        it.isFile &&
+                            it.name.endsWith(".so") &&
+                            it.name != "libmpv_jni.so" &&
+                            it.name != "libplayer.so"
+                    }
+                    ?.forEach { it.copyTo(File(dstDir, it.name), overwrite = true) }
             }
         }
     }
@@ -241,7 +247,7 @@ mavenPublishing {
         name.set("mpv-kmp-android-jvm")
         description.set(
             "Android AAR with the per-ABI libmpv_jni bridge used by mpv-kmp's Android target. " +
-                "Provide libmpv.so per ABI via MPV_ANDROID_LIBS_DIR or the app's own jniLibs.",
+                "Set MPV_ANDROID_LIBS_DIR to package libmpv and its runtime .so files per ABI.",
         )
         url.set("https://github.com/Enaium/mpv-kmp")
         inceptionYear.set("2026")

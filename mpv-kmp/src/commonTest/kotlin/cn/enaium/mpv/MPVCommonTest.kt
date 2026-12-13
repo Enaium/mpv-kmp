@@ -32,7 +32,10 @@ class MPVCommonTest {
         assertEquals(MPVFormat.NODE_MAP, MPVFormat.fromId(8))
         assertEquals(1, MPVEventId.SHUTDOWN.id)
         assertEquals(22, MPVEventId.PROPERTY_CHANGE.id)
-        assertEquals(MPVEndFileReason.ERROR, MPVEndFileReason.fromId(3))
+        assertEquals(MPVEndFileReason.STOP, MPVEndFileReason.fromId(2))
+        assertEquals(MPVEndFileReason.QUIT, MPVEndFileReason.fromId(3))
+        assertEquals(MPVEndFileReason.ERROR, MPVEndFileReason.fromId(4))
+        assertEquals(MPVEndFileReason.REDIRECT, MPVEndFileReason.fromId(5))
         assertEquals(MPVEndFileReason.UNKNOWN, MPVEndFileReason.fromId(99))
     }
 

@@ -58,17 +58,18 @@ fun main(args: Array<String>): Unit = runBlocking {
         println("libmpv ${MPV.clientApiVersion()} via ${MPV.platform}, client '${player.clientName}'")
         player.initialize()
         player.requestLogMessages("warn")
-        player.observeProperty(MPVProperty.TIME_POS, 1L, format = cn.enaium.mpv.MPVFormat.DOUBLE)
-        player.observeProperty(MPVProperty.PAUSE, 2L)
 
-        player.command("loadfile", source)
-
-        var lastTick = -1.0
+        // SharedFlow has no replay: subscribe before observing/loading or the
+        // first FileLoaded/EndFile events are lost.
         val events = kotlinx.coroutines.channels.Channel<MPVEvent>(kotlinx.coroutines.channels.Channel.UNLIMITED)
         val collector = launch(Dispatchers.Default) {
             player.events.collect { events.send(it) }
         }
+        var lastTick = -1.0
         try {
+            player.observeProperty(MPVProperty.TIME_POS, 1L, format = cn.enaium.mpv.MPVFormat.DOUBLE)
+            player.observeProperty(MPVProperty.PAUSE, 2L)
+            player.command("loadfile", source)
             while (true) {
                 when (val event = events.receive()) {
                     is MPVEvent.FileLoaded -> {

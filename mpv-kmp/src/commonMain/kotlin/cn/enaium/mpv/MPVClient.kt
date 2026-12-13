@@ -192,6 +192,9 @@ internal abstract class MPVClientBase(
     @Volatile
     private var currentState: MPVState = MPVState.CREATED
 
+    @Volatile
+    private var shutdownEmitted = false
+
     final override val state: MPVState get() = currentState
 
     protected fun markInitialized() {
@@ -213,6 +216,10 @@ internal abstract class MPVClientBase(
     }
 
     protected fun emit(event: MPVEvent) {
+        if (event is MPVEvent.Shutdown) {
+            if (shutdownEmitted) return
+            shutdownEmitted = true
+        }
         dispatcher.tryEmit(event)
     }
 

@@ -3,9 +3,9 @@ plugins {
 }
 
 // Builds the Android native player APK from the Kotlin/Native libmain.so
-// produced by :examples:player. libmpv.so must be supplied per ABI through
-// MPV_ANDROID_LIBS_DIR (the native link needs it and the APK runs it at
-// runtime); without it the link/assemble task fails with a clear message.
+// produced by :examples:player. libmpv.so comes from the pinned mpv-android
+// tree fetched by the root task, or from MPV_ANDROID_LIBS_DIR when supplied;
+// the native link needs it and the APK runs it at runtime.
 val androidAbis = mapOf(
     "androidNativeArm64" to "arm64-v8a",
     "androidNativeArm32" to "armeabi-v7a",
@@ -114,7 +114,7 @@ androidComponents {
         val variantBuildType = requireNotNull(variant.buildType) { "application variant has no build type" }
         val capitalized = variantBuildType.replaceFirstChar { it.uppercase() }
         val prepare = tasks.register<PrepareJniLibsTask>("prepareJniLibs$capitalized") {
-            outputDir.set(layout.buildDirectory.dir("generated/jniLibs/\$variantBuildType"))
+            outputDir.set(layout.buildDirectory.dir("generated/jniLibs/$variantBuildType"))
             abis.set(androidAbis)
             buildType.set(variantBuildType)
             cxxShared.set(androidAbis.keys.mapNotNull { target ->

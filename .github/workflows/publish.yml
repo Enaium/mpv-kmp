@@ -7,7 +7,7 @@ name: Publish
 # coordinates are immutable, so each publication is produced by exactly one
 # runner:
 #
-#   macos-14      -> :mpv-kmp metadata + jvm + macOS klibs, plus the
+#   macos-15      -> :mpv-kmp metadata + jvm + macOS klibs, plus the
 #                    mpv-kmp-jni-jvm-darwin-{aarch64,x86_64} artifacts
 #   ubuntu-latest -> linuxX64/linuxArm64/mingwX64 klibs, plus the
 #                    mpv-kmp-jni-jvm-linux-{x86_64,aarch64} artifacts

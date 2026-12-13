@@ -41,15 +41,32 @@ val cmakeExecutable: String by lazy { resolveCmakeExecutable() }
 
 val hostOs = OperatingSystem.current()
 val hostArch = System.getProperty("os.arch").lowercase()
+val hostArm64 = hostArch.contains("aarch64") || hostArch.contains("arm64")
+
+// The aarch64 artifact must also be produced on the x86_64 Linux runner used
+// by CI; install gcc-aarch64-linux-gnu and cross-compile the bridge.
+val linuxCrossCompiler: File? = if (
+    jniOs == "linux" && jniArch == "aarch64" && hostOs.isLinux && !hostArm64
+) {
+    val exeName = "aarch64-linux-gnu-g++"
+    val searchDirs = System.getenv("PATH")?.split(File.pathSeparator).orEmpty() +
+        listOf("/usr/bin", "/usr/local/bin")
+    searchDirs
+        .map { File(it, exeName) }
+        .firstOrNull { it.isFile && it.canExecute() }
+} else {
+    null
+}
 
 // Each artifact is built on its matching runner. macOS cross-builds both
-// slices with Xcode; the JNI bridge has no libmpv link dependency, so no
+// slices with Xcode, and the Linux x86_64 runner cross-builds aarch64 with
+// gcc-aarch64-linux-gnu; the JNI bridge has no libmpv link dependency, so no
 // target libmpv is needed at build time.
 val canBuildHere = when (jniOs) {
     "darwin" -> hostOs.isMacOsX
     "linux" -> hostOs.isLinux && when (jniArch) {
-        "x86_64" -> !hostArch.contains("aarch64") && !hostArch.contains("arm64")
-        "aarch64" -> hostArch.contains("aarch64") || hostArch.contains("arm64")
+        "x86_64" -> !hostArm64
+        "aarch64" -> hostArm64 || linuxCrossCompiler != null
         else -> false
     }
 
@@ -84,6 +101,15 @@ val configureJniLibrary by tasks.registering(Exec::class) {
         "windows" -> "win32"
         else -> "linux"
     }
+    val crossFlags = if (linuxCrossCompiler != null) {
+        listOf(
+            "-DCMAKE_SYSTEM_NAME=Linux",
+            "-DCMAKE_SYSTEM_PROCESSOR=aarch64",
+            "-DCMAKE_CXX_COMPILER=${linuxCrossCompiler.absolutePath}",
+        )
+    } else {
+        emptyList()
+    }
     val archFlags = when {
         jniOs == "darwin" && jniArch == "aarch64" ->
             listOf("-DCMAKE_OSX_ARCHITECTURES=arm64", "-DCMAKE_SYSTEM_PROCESSOR=arm64")
@@ -102,7 +128,7 @@ val configureJniLibrary by tasks.registering(Exec::class) {
             "-DJNI_INCLUDE_DIR=$javaHome/include",
             "-DJNI_INCLUDE_DIR_PLATFORM=$javaHome/include/$jniPlatform",
             "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=${outDir.absolutePath}",
-        ) + archFlags +
+        ) + crossFlags + archFlags +
             if (jniOs == "darwin") listOf("-DCMAKE_OSX_DEPLOYMENT_TARGET=12.0") else emptyList(),
     )
 }
