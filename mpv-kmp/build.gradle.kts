@@ -89,6 +89,9 @@ kotlin {
             if (targetName.startsWith("linux") || targetName.startsWith("mingw")) {
                 add("libstdc++_runtime.a")
             }
+            if (targetName == "linuxArm64") {
+                add("libgcc_runtime.a")
+            }
             if (targetName.startsWith("mingw")) {
                 add("libgcc_runtime.a")
                 add("libshcore_runtime.a")

@@ -1290,6 +1290,10 @@ def stage_cpp_runtime(ctx: BuildContext, output_dir: Path) -> None:
         return path if path.is_file() else None
 
     wanted: list[tuple[str, str, bool]] = [("libstdc++.a", "libstdc++_runtime.a", True)]
+    if target.system == "linux" and target.cpu_family == "aarch64":
+        # GCC compiles aarch64 code with outline atomics by default; the
+        # helpers live in libgcc.a, which K/N's older Linux sysroot lacks.
+        wanted.append(("libgcc.a", "libgcc_runtime.a", True))
     if target.system == "windows":
         wanted += [
             ("libgcc.a", "libgcc_runtime.a", True),
