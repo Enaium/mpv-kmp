@@ -120,6 +120,27 @@ MPV_COMPAT_WEAK uint32_t arc4random_uniform(uint32_t upper_bound)
     return value % upper_bound;
 }
 
+MPV_COMPAT_WEAK int fcntl64(int fd, int cmd, ...)
+{
+    va_list ap;
+    va_start(ap, cmd);
+    unsigned long arg = va_arg(ap, unsigned long);
+    va_end(ap);
+    return fcntl(fd, cmd, arg);
+}
+
+#if defined(__x86_64__) && defined(__linux__)
+MPV_COMPAT_WEAK int strfromf128(char *str, size_t size, const char *format, __float128 fp)
+{
+    return snprintf(str, size, format, (double)fp);
+}
+
+MPV_COMPAT_WEAK __float128 strtof128(const char *nptr, char **endptr)
+{
+    return (__float128)strtod(nptr, endptr);
+}
+#endif
+
 MPV_COMPAT_WEAK long __isoc23_strtol(const char *nptr, char **endptr, int base)
 {
     return strtol(nptr, endptr, base);
