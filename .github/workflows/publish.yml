@@ -2,6 +2,16 @@ name: Publish
 
 "on":
   workflow_dispatch:
+    inputs:
+      target:
+        description: "Artifacts to publish"
+        type: choice
+        default: all
+        options:
+          - all
+          - macos
+          - macos-arm
+          - macos-intel
 
 # Publishes every artifact from a runner that can build its static libmpv.a.
 # Maven Central coordinates are immutable, so each publication is produced by
@@ -30,6 +40,7 @@ name: Publish
 jobs:
   publish-macos:
     name: Publish macOS (metadata + jvm + macOS ARM64 klib + darwin ARM64 JNI)
+    if: ${{ inputs.target == 'all' || inputs.target == 'macos' || inputs.target == 'macos-arm' }}
     runs-on: macos-15
     steps:
       - name: Check out repository
@@ -44,7 +55,27 @@ jobs:
           java-version: 21
 
       - name: Install static build tools
-        run: brew install meson ninja pkg-config cmake gperf
+        run: |
+          set -euo pipefail
+          TOOLS="$RUNNER_TEMP/build-tools"
+          mkdir -p "$TOOLS/bin"
+          # ninja, cmake and pkgconf are preinstalled on the macOS images.
+          python3 -m venv "$TOOLS/meson-venv"
+          "$TOOLS/meson-venv/bin/pip" install --disable-pip-version-check -q meson==1.13.1
+          ln -sf "$TOOLS/meson-venv/bin/meson" "$TOOLS/bin/meson"
+          if ! command -v pkg-config >/dev/null 2>&1; then
+            ln -sf "$(command -v pkgconf)" "$TOOLS/bin/pkg-config"
+          fi
+          # Intel Sequoia has no Homebrew gperf bottle; build the small source release.
+          if ! command -v gperf >/dev/null 2>&1; then
+            curl -fsSL https://ftp.gnu.org/gnu/gperf/gperf-3.1.tar.gz -o "$RUNNER_TEMP/gperf.tar.gz"
+            tar -xzf "$RUNNER_TEMP/gperf.tar.gz" -C "$RUNNER_TEMP"
+            (cd "$RUNNER_TEMP/gperf-3.1" && ./configure --prefix="$TOOLS/gperf" >/dev/null && make -j"$(sysctl -n hw.ncpu)" >/dev/null && make install >/dev/null)
+            ln -sf "$TOOLS/gperf/bin/gperf" "$TOOLS/bin/gperf"
+          fi
+          command -v ninja
+          command -v cmake
+          echo "$TOOLS/bin" >> "$GITHUB_PATH"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
@@ -75,6 +106,7 @@ jobs:
 
   publish-macos-intel:
     name: Publish macOS x64 (macosX64 klib + darwin-x86_64 JNI)
+    if: ${{ inputs.target == 'all' || inputs.target == 'macos' || inputs.target == 'macos-intel' }}
     runs-on: macos-15-intel
     steps:
       - name: Check out repository
@@ -89,7 +121,27 @@ jobs:
           java-version: 21
 
       - name: Install static build tools
-        run: brew install meson ninja pkg-config cmake gperf
+        run: |
+          set -euo pipefail
+          TOOLS="$RUNNER_TEMP/build-tools"
+          mkdir -p "$TOOLS/bin"
+          # ninja, cmake and pkgconf are preinstalled on the macOS images.
+          python3 -m venv "$TOOLS/meson-venv"
+          "$TOOLS/meson-venv/bin/pip" install --disable-pip-version-check -q meson==1.13.1
+          ln -sf "$TOOLS/meson-venv/bin/meson" "$TOOLS/bin/meson"
+          if ! command -v pkg-config >/dev/null 2>&1; then
+            ln -sf "$(command -v pkgconf)" "$TOOLS/bin/pkg-config"
+          fi
+          # Intel Sequoia has no Homebrew gperf bottle; build the small source release.
+          if ! command -v gperf >/dev/null 2>&1; then
+            curl -fsSL https://ftp.gnu.org/gnu/gperf/gperf-3.1.tar.gz -o "$RUNNER_TEMP/gperf.tar.gz"
+            tar -xzf "$RUNNER_TEMP/gperf.tar.gz" -C "$RUNNER_TEMP"
+            (cd "$RUNNER_TEMP/gperf-3.1" && ./configure --prefix="$TOOLS/gperf" >/dev/null && make -j"$(sysctl -n hw.ncpu)" >/dev/null && make install >/dev/null)
+            ln -sf "$TOOLS/gperf/bin/gperf" "$TOOLS/bin/gperf"
+          fi
+          command -v ninja
+          command -v cmake
+          echo "$TOOLS/bin" >> "$GITHUB_PATH"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
@@ -118,6 +170,7 @@ jobs:
 
   publish-linux:
     name: Publish Linux x64/MinGW klibs and linux/windows JNI
+    if: ${{ inputs.target == 'all' }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -170,6 +223,7 @@ jobs:
 
   publish-linux-arm64:
     name: Publish Linux arm64 (linux-aarch64 JNI)
+    if: ${{ inputs.target == 'all' }}
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Check out repository
@@ -216,6 +270,7 @@ jobs:
 
   publish-android:
     name: Publish Android (native klibs + AARs)
+    if: ${{ inputs.target == 'all' }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -273,6 +328,7 @@ jobs:
 
   publish-web:
     name: Publish wasmJs klib
+    if: ${{ inputs.target == 'all' }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository

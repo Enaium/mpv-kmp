@@ -171,6 +171,12 @@ published together. Required repository secrets: `MAVEN_CENTRAL_USERNAME`,
 JVM/native tests and the headless desktop player; it is triggered with
 `gh workflow run test.yml --ref main`. `.github/workflows/publish.yml` is
 triggered the same way and publishes the current version to Maven Central.
+Because Maven Central coordinates are immutable, the publish workflow accepts
+`-f target=macos-arm` or `-f target=macos-intel` (or `-f target=macos`) to
+retry only unpublished macOS artifacts without resubmitting existing ones;
+`target=all` (the default) publishes everything. The macOS jobs install Meson
+in a runner-local venv and build gperf from source instead of running Homebrew,
+because the Intel macOS 15 image has no Sequoia bottle for `gperf`/`cmake`.
 
 The npm package version is the project version verbatim
 (`1.0.2-fixed.0.42.0`). `:mpv-kmp:publishWasmNpm` publishes it locally; provide
