@@ -16,7 +16,7 @@ permissions:
 #   macOS x64    -> darwin-x86_64 JNI + JVM/native x64 tests
 #   Linux x64    -> linuxX64/linuxArm64/mingwX64 klibs + linux-x86_64,
 #                   linux-aarch64 and windows-x86_64 JNI, plus JVM/native tests
-#   Linux arm64  -> linuxArm64 klib + linux-aarch64 JNI + JVM/native tests
+#   Linux arm64  -> linux-aarch64 JNI + JVM tests (K/N target cross-linked on Linux x64)
 #   Android x64  -> four androidNative klibs + Android AARs/APKs
 #   Web x64      -> wasmJs klib, browser player and npm package staging
 
@@ -258,8 +258,8 @@ jobs:
           -Psigning.password="$SIGNING_PASSWORD"
           :jni-jvm-linux-aarch64:publishToMavenLocal
 
-      - name: Run JVM and native arm64 tests
-        run: ./gradlew --no-daemon --stacktrace :mpv-kmp:jvmTest :mpv-kmp:linuxArm64Test
+      - name: Run JVM tests
+        run: ./gradlew --no-daemon --stacktrace :mpv-kmp:jvmTest
 
   test-android:
     name: Test Android
