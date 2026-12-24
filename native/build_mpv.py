@@ -82,9 +82,9 @@ SOURCES = {
         "821ac9710d2c073eaf13e1b1895a9c9aa66c1157a99635c639fbff65cdbdd732",
     ),
     "fontconfig": Source(
-        "fontconfig-2.17.1.tar.gz",
-        "https://gitlab.freedesktop.org/fontconfig/fontconfig/-/archive/2.17.1/fontconfig-2.17.1.tar.gz",
-        "82e73b26adad651b236e5f5d4b3074daf8ff0910188808496326bd3449e5261d",
+        "fontconfig-2.15.0.tar.gz",
+        "https://gitlab.freedesktop.org/fontconfig/fontconfig/-/archive/2.15.0/fontconfig-2.15.0.tar.gz",
+        "cdebb4b805d33e9bdefcc0ef9743db638d2acb21139bbe1a6a85878d4c3e8c9e",
     ),
     "alsa": Source(
         "alsa-lib-1.2.14.tar.bz2",
@@ -736,6 +736,7 @@ def meson_setup_and_build(
     cmd: list[str] = [
         meson_executable(), "setup", str(build_dir), str(source_dir),
         f"--prefix={ctx.prefix}",
+        "--libdir=lib",
         "--buildtype=release",
         "--default-library=static",
         "--wrap-mode=nodownload",
@@ -788,7 +789,6 @@ def build_expat(ctx: BuildContext, source: Path) -> None:
         "--enable-static",
         "--disable-shared",
         "--with-pic",
-        "--disable-doc",
         "--without-docbook",
         "--without-xmlwf",
         "--without-examples",
@@ -816,8 +816,7 @@ def build_fontconfig(ctx: BuildContext, source: Path) -> None:
         "-Ddoc=disabled", "-Ddoc-txt=disabled", "-Ddoc-man=disabled",
         "-Ddoc-html=disabled", "-Ddoc-pdf=disabled", "-Dnls=disabled",
         "-Dtests=disabled", "-Dtools=disabled",
-        "-Dcache-build=disabled", "-Dxml-backend=expat",
-        "-Diconv=disabled", "-Dfontations=disabled",
+        "-Dcache-build=disabled", "-Diconv=disabled",
     ]
     if ctx.target.system == "linux":
         # Match the standard Linux fontconfig layout at application runtime
@@ -852,7 +851,6 @@ def build_alsa(ctx: BuildContext, source: Path) -> None:
         "--disable-hwdep",
         "--disable-seq",
         "--disable-aload",
-        "--disable-symbolic-functions",
         "--with-configdir=/usr/share/alsa",
     ]
     env = dict(ctx.base_env)
