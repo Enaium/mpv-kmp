@@ -27,10 +27,17 @@
 #include <unistd.h>
 #include <wchar.h>
 
+#if defined(__GNUC__) || defined(__clang__)
+#define MPV_COMPAT_WEAK __attribute__((weak))
+#else
+#define MPV_COMPAT_WEAK
+#endif
+
 /* Keep compatibility definitions private when this archive is linked into
  * the JNI shared library, while still satisfying the static archive's own
- * references. */
-char __libc_single_threaded = 0;
+ * references. Multiple klibs in one executable may carry the same shims, so
+ * the definitions are weak. */
+MPV_COMPAT_WEAK char __libc_single_threaded = 0;
 
 static int read_urandom(void *buffer, size_t length)
 {
@@ -54,7 +61,7 @@ static int read_urandom(void *buffer, size_t length)
     return 0;
 }
 
-int getentropy(void *buffer, size_t length)
+MPV_COMPAT_WEAK int getentropy(void *buffer, size_t length)
 {
     if (length > 256) {
         errno = EIO;
@@ -81,7 +88,7 @@ int getentropy(void *buffer, size_t length)
     return read_urandom(buffer, length);
 }
 
-void arc4random_buf(void *buffer, size_t length)
+MPV_COMPAT_WEAK void arc4random_buf(void *buffer, size_t length)
 {
     unsigned char *out = buffer;
     while (length > 0) {
@@ -93,7 +100,7 @@ void arc4random_buf(void *buffer, size_t length)
     }
 }
 
-uint32_t arc4random(void)
+MPV_COMPAT_WEAK uint32_t arc4random(void)
 {
     unsigned char bytes[4];
     arc4random_buf(bytes, sizeof(bytes));
@@ -101,7 +108,7 @@ uint32_t arc4random(void)
            ((uint32_t)bytes[2] << 8) | (uint32_t)bytes[3];
 }
 
-uint32_t arc4random_uniform(uint32_t upper_bound)
+MPV_COMPAT_WEAK uint32_t arc4random_uniform(uint32_t upper_bound)
 {
     if (upper_bound < 2)
         return 0;
@@ -113,67 +120,67 @@ uint32_t arc4random_uniform(uint32_t upper_bound)
     return value % upper_bound;
 }
 
-long __isoc23_strtol(const char *nptr, char **endptr, int base)
+MPV_COMPAT_WEAK long __isoc23_strtol(const char *nptr, char **endptr, int base)
 {
     return strtol(nptr, endptr, base);
 }
 
-unsigned long __isoc23_strtoul(const char *nptr, char **endptr, int base)
+MPV_COMPAT_WEAK unsigned long __isoc23_strtoul(const char *nptr, char **endptr, int base)
 {
     return strtoul(nptr, endptr, base);
 }
 
-long long __isoc23_strtoll(const char *nptr, char **endptr, int base)
+MPV_COMPAT_WEAK long long __isoc23_strtoll(const char *nptr, char **endptr, int base)
 {
     return strtoll(nptr, endptr, base);
 }
 
-unsigned long long __isoc23_strtoull(const char *nptr, char **endptr, int base)
+MPV_COMPAT_WEAK unsigned long long __isoc23_strtoull(const char *nptr, char **endptr, int base)
 {
     return strtoull(nptr, endptr, base);
 }
 
-intmax_t __isoc23_strtoimax(const char *nptr, char **endptr, int base)
+MPV_COMPAT_WEAK intmax_t __isoc23_strtoimax(const char *nptr, char **endptr, int base)
 {
     return strtoimax(nptr, endptr, base);
 }
 
-uintmax_t __isoc23_strtoumax(const char *nptr, char **endptr, int base)
+MPV_COMPAT_WEAK uintmax_t __isoc23_strtoumax(const char *nptr, char **endptr, int base)
 {
     return strtoumax(nptr, endptr, base);
 }
 
-long __isoc23_wcstol(const wchar_t *nptr, wchar_t **endptr, int base)
+MPV_COMPAT_WEAK long __isoc23_wcstol(const wchar_t *nptr, wchar_t **endptr, int base)
 {
     return wcstol(nptr, endptr, base);
 }
 
-unsigned long __isoc23_wcstoul(const wchar_t *nptr, wchar_t **endptr, int base)
+MPV_COMPAT_WEAK unsigned long __isoc23_wcstoul(const wchar_t *nptr, wchar_t **endptr, int base)
 {
     return wcstoul(nptr, endptr, base);
 }
 
-long long __isoc23_wcstoll(const wchar_t *nptr, wchar_t **endptr, int base)
+MPV_COMPAT_WEAK long long __isoc23_wcstoll(const wchar_t *nptr, wchar_t **endptr, int base)
 {
     return wcstoll(nptr, endptr, base);
 }
 
-unsigned long long __isoc23_wcstoull(const wchar_t *nptr, wchar_t **endptr, int base)
+MPV_COMPAT_WEAK unsigned long long __isoc23_wcstoull(const wchar_t *nptr, wchar_t **endptr, int base)
 {
     return wcstoull(nptr, endptr, base);
 }
 
-intmax_t __isoc23_wcstoimax(const wchar_t *nptr, wchar_t **endptr, int base)
+MPV_COMPAT_WEAK intmax_t __isoc23_wcstoimax(const wchar_t *nptr, wchar_t **endptr, int base)
 {
     return wcstoimax(nptr, endptr, base);
 }
 
-uintmax_t __isoc23_wcstoumax(const wchar_t *nptr, wchar_t **endptr, int base)
+MPV_COMPAT_WEAK uintmax_t __isoc23_wcstoumax(const wchar_t *nptr, wchar_t **endptr, int base)
 {
     return wcstoumax(nptr, endptr, base);
 }
 
-int __isoc23_sscanf(const char *str, const char *format, ...)
+MPV_COMPAT_WEAK int __isoc23_sscanf(const char *str, const char *format, ...)
 {
     va_list ap;
     va_start(ap, format);
@@ -182,7 +189,7 @@ int __isoc23_sscanf(const char *str, const char *format, ...)
     return result;
 }
 
-int __isoc23_scanf(const char *format, ...)
+MPV_COMPAT_WEAK int __isoc23_scanf(const char *format, ...)
 {
     va_list ap;
     va_start(ap, format);
@@ -191,7 +198,7 @@ int __isoc23_scanf(const char *format, ...)
     return result;
 }
 
-int __isoc23_fscanf(FILE *stream, const char *format, ...)
+MPV_COMPAT_WEAK int __isoc23_fscanf(FILE *stream, const char *format, ...)
 {
     va_list ap;
     va_start(ap, format);
@@ -200,17 +207,17 @@ int __isoc23_fscanf(FILE *stream, const char *format, ...)
     return result;
 }
 
-int __isoc23_vsscanf(const char *str, const char *format, va_list ap)
+MPV_COMPAT_WEAK int __isoc23_vsscanf(const char *str, const char *format, va_list ap)
 {
     return vsscanf(str, format, ap);
 }
 
-int __isoc23_vscanf(const char *format, va_list ap)
+MPV_COMPAT_WEAK int __isoc23_vscanf(const char *format, va_list ap)
 {
     return vscanf(format, ap);
 }
 
-int __isoc23_vfscanf(FILE *stream, const char *format, va_list ap)
+MPV_COMPAT_WEAK int __isoc23_vfscanf(FILE *stream, const char *format, va_list ap)
 {
     return vfscanf(stream, format, ap);
 }
