@@ -24,6 +24,9 @@ import kotlin.native.CName
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.CPointerVar
+import kotlinx.cinterop.get
+import kotlinx.cinterop.toKString
+import platform.posix.getenv
 import sdlscale.SDL_GetDisplayContentScale
 
 /**
@@ -34,8 +37,11 @@ import sdlscale.SDL_GetDisplayContentScale
  */
 @CName("SDL_main")
 fun sdlMain(argc: Int, argv: CPointer<CPointerVar<ByteVar>>?): Int {
+    val initialPath = argv?.get(1)?.toKString()?.takeIf { it.isNotBlank() }
+        ?: getenv("MPV_KMP_FILE")?.toKString()?.takeIf { it.isNotBlank() }
+        ?: ""
     PlayerApp(
-        initialPath = "/data/data/cn.enaium.mpv.example.player.ndk/files/sample.webm",
+        initialPath = initialPath,
         noAudio = false,
         uiScaleProvider = { window ->
             SDL_GetDisplayContentScale(window.displayId.toUInt())

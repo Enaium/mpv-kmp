@@ -17,12 +17,10 @@
 
 // JNI bridge for libmpv.
 //
-// The bridge dlopen()s libmpv instead of linking it. Reasons:
-//   * the desktop JNI artifacts stay small and buildable on any host;
-//   * libmpv's dependency tree (FFmpeg, libass, libplacebo, ...) is the
-//     consumer's package manager's job;
-//   * a missing or incompatible libmpv produces one clear error instead of a
-//     process-level loader failure.
+// The bridge is the single shared library for this platform; libmpv, FFmpeg,
+// libass, libplacebo and their dependencies are linked into it statically
+// from the merged libmpv.a built by native/build_mpv.py. No libmpv shared
+// library is loaded or extracted at runtime.
 //
 // All values crossing the boundary use the pinned `mpv/client.h` ABI. Nodes
 // are converted recursively: String/Boolean/Long/Double, Object[] for arrays,
@@ -39,24 +37,17 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <new>
 #include <string>
 #include <vector>
-
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <dlfcn.h>
-#endif
 
 namespace {
 
 // ---------------------------------------------------------------------------
-// Dynamic libmpv loader
+// Directly linked libmpv API
 // ---------------------------------------------------------------------------
 
 struct MpvApi {
-    void *library = nullptr;
-
     decltype(&mpv_create) create = nullptr;
     decltype(&mpv_initialize) initialize = nullptr;
     decltype(&mpv_terminate_destroy) terminate_destroy = nullptr;
@@ -82,8 +73,6 @@ struct MpvApi {
     decltype(&mpv_free_node_contents) free_node_contents = nullptr;
     decltype(&mpv_wakeup) wakeup = nullptr;
 
-    // Optional: a libmpv build without the render API still supports the
-    // client API, so these are resolved without failing the whole loader.
     decltype(&mpv_render_context_create) render_context_create = nullptr;
     decltype(&mpv_render_context_free) render_context_free = nullptr;
     decltype(&mpv_render_context_render) render_context_render = nullptr;
@@ -91,26 +80,41 @@ struct MpvApi {
     decltype(&mpv_render_context_report_swap) render_context_report_swap = nullptr;
 };
 
-MpvApi g_api;
-std::mutex g_apiMutex;
-std::string g_loadError;
-
-void *openLibrary(const char *name) {
-#ifdef _WIN32
-    return reinterpret_cast<void *>(LoadLibraryA(name));
-#else
-    return dlopen(name, RTLD_NOW | RTLD_GLOBAL);
-#endif
+MpvApi makeMpvApi() {
+    MpvApi api;
+    api.create = &mpv_create;
+    api.initialize = &mpv_initialize;
+    api.terminate_destroy = &mpv_terminate_destroy;
+    api.destroy = &mpv_destroy;
+    api.set_option_string = &mpv_set_option_string;
+    api.command_node = &mpv_command_node;
+    api.command_node_async = &mpv_command_node_async;
+    api.command_string = &mpv_command_string;
+    api.get_property = &mpv_get_property;
+    api.get_property_string = &mpv_get_property_string;
+    api.get_property_osd_string = &mpv_get_property_osd_string;
+    api.set_property = &mpv_set_property;
+    api.set_property_async = &mpv_set_property_async;
+    api.get_property_async = &mpv_get_property_async;
+    api.observe_property = &mpv_observe_property;
+    api.unobserve_property = &mpv_unobserve_property;
+    api.wait_event = &mpv_wait_event;
+    api.request_log_messages = &mpv_request_log_messages;
+    api.client_name = &mpv_client_name;
+    api.error_string = &mpv_error_string;
+    api.client_api_version = &mpv_client_api_version;
+    api.free_ = &mpv_free;
+    api.free_node_contents = &mpv_free_node_contents;
+    api.wakeup = &mpv_wakeup;
+    api.render_context_create = &mpv_render_context_create;
+    api.render_context_free = &mpv_render_context_free;
+    api.render_context_render = &mpv_render_context_render;
+    api.render_context_update = &mpv_render_context_update;
+    api.render_context_report_swap = &mpv_render_context_report_swap;
+    return api;
 }
 
-std::string loaderError() {
-#ifdef _WIN32
-    return "LoadLibrary failed (error " + std::to_string(GetLastError()) + ")";
-#else
-    const char *error = dlerror();
-    return error ? error : "dlopen failed";
-#endif
-}
+MpvApi g_api = makeMpvApi();
 
 // ---------------------------------------------------------------------------
 // UTF-8 <-> UTF-16 (JNI's NewStringUTF/GetStringUTFChars use modified UTF-8,
@@ -295,7 +299,12 @@ jobject nodeToJava(JNIEnv *env, const mpv_node &node) {
             }
             jsize size = array ? static_cast<jsize>(array->size) : 0;
             jbyteArray result = env->NewByteArray(size);
+            if (!result) return nullptr;
             if (size > 0) {
+                if (!array->data) {
+                    env->DeleteLocalRef(result);
+                    return nullptr;
+                }
                 env->SetByteArrayRegion(result, 0, size, static_cast<const jbyte *>(array->data));
             }
             return result;
@@ -679,125 +688,11 @@ jobjectArray eventToJava(JNIEnv *env, const mpv_event *event) {
     return result;
 }
 
-void throwUnsatisfiedLink(JNIEnv *env, const std::string &message) {
-    jclass cls = env->FindClass("java/lang/UnsatisfiedLinkError");
-    if (cls) env->ThrowNew(cls, message.c_str());
-}
-
-bool ensureApiLoaded(JNIEnv *env) {
+bool ensureApiLoaded(JNIEnv *) {
     // libmpv refuses to create a client when LC_NUMERIC is not C (for example
     // on GitHub's macOS runners). Set it before the first mpv_create call.
     static std::once_flag localeOnce;
     std::call_once(localeOnce, [] { std::setlocale(LC_NUMERIC, "C"); });
-    std::lock_guard<std::mutex> lock(g_apiMutex);
-    if (g_api.library) return true;
-    if (!g_loadError.empty()) {
-        throwUnsatisfiedLink(env, g_loadError);
-        return false;
-    }
-
-    std::vector<std::string> candidates;
-    const char *override = std::getenv("MPV_KMP_LIBRARY");
-    if (override && *override) candidates.emplace_back(override);
-
-#if defined(__APPLE__)
-    candidates.emplace_back("libmpv.dylib");
-    candidates.emplace_back("libmpv.2.dylib");
-    candidates.emplace_back("/opt/homebrew/lib/libmpv.dylib");
-    candidates.emplace_back("/usr/local/lib/libmpv.dylib");
-#elif defined(_WIN32)
-    candidates.emplace_back("mpv-2.dll");
-    candidates.emplace_back("libmpv-2.dll");
-    candidates.emplace_back("mpv.dll");
-#elif defined(__ANDROID__)
-    candidates.emplace_back("libmpv.so");
-#else
-    candidates.emplace_back("libmpv.so.2");
-    candidates.emplace_back("libmpv.so");
-#endif
-
-    std::string errors;
-    for (const std::string &candidate : candidates) {
-        void *library = openLibrary(candidate.c_str());
-        if (!library) {
-            errors += candidate + ": " + loaderError() + "\n";
-            continue;
-        }
-        g_api.library = library;
-        break;
-    }
-    if (!g_api.library) {
-        g_loadError =
-            "Unable to load libmpv. Install it (macOS: brew install mpv, Debian/Ubuntu: "
-            "apt install libmpv2, Windows: put mpv-2.dll next to the application or on PATH) "
-            "or set MPV_KMP_LIBRARY to its full path.\n" + errors;
-        throwUnsatisfiedLink(env, g_loadError);
-        return false;
-    }
-
-#define MPV_LOAD(name)                                                                  \
-    g_api.name = reinterpret_cast<decltype(g_api.name)>(resolveSymbol("mpv_" #name));   \
-    if (!g_api.name) {                                                                  \
-        g_loadError = "libmpv is missing symbol mpv_" #name;                            \
-        g_api.library = nullptr;                                                        \
-        throwUnsatisfiedLink(env, g_loadError);                                         \
-        return false;                                                                   \
-    }
-
-#ifdef _WIN32
-    auto resolveSymbol = [](const char *name) -> void * {
-        return reinterpret_cast<void *>(GetProcAddress(
-            reinterpret_cast<HMODULE>(g_api.library), name));
-    };
-#else
-    auto resolveSymbol = [](const char *name) -> void * {
-        return dlsym(g_api.library, name);
-    };
-#endif
-
-    MPV_LOAD(create)
-    MPV_LOAD(initialize)
-    MPV_LOAD(terminate_destroy)
-    MPV_LOAD(destroy)
-    MPV_LOAD(set_option_string)
-    MPV_LOAD(command_node)
-    MPV_LOAD(command_node_async)
-    MPV_LOAD(command_string)
-    MPV_LOAD(get_property)
-    MPV_LOAD(get_property_string)
-    MPV_LOAD(get_property_osd_string)
-    MPV_LOAD(set_property)
-    MPV_LOAD(set_property_async)
-    MPV_LOAD(get_property_async)
-    MPV_LOAD(observe_property)
-    MPV_LOAD(unobserve_property)
-    MPV_LOAD(wait_event)
-    MPV_LOAD(request_log_messages)
-    MPV_LOAD(client_name)
-    MPV_LOAD(error_string)
-    MPV_LOAD(client_api_version)
-    g_api.free_ = reinterpret_cast<decltype(g_api.free_)>(resolveSymbol("mpv_free"));
-    if (!g_api.free_) {
-        g_loadError = "libmpv is missing symbol mpv_free";
-        g_api.library = nullptr;
-        throwUnsatisfiedLink(env, g_loadError);
-        return false;
-    }
-    MPV_LOAD(free_node_contents)
-    MPV_LOAD(wakeup)
-#undef MPV_LOAD
-
-    g_api.render_context_create = reinterpret_cast<decltype(g_api.render_context_create)>(
-        resolveSymbol("mpv_render_context_create"));
-    g_api.render_context_free = reinterpret_cast<decltype(g_api.render_context_free)>(
-        resolveSymbol("mpv_render_context_free"));
-    g_api.render_context_render = reinterpret_cast<decltype(g_api.render_context_render)>(
-        resolveSymbol("mpv_render_context_render"));
-    g_api.render_context_update = reinterpret_cast<decltype(g_api.render_context_update)>(
-        resolveSymbol("mpv_render_context_update"));
-    g_api.render_context_report_swap = reinterpret_cast<decltype(g_api.render_context_report_swap)>(
-        resolveSymbol("mpv_render_context_report_swap"));
-
     return true;
 }
 
@@ -1031,6 +926,16 @@ JNIEXPORT jlong JNICALL Java_cn_enaium_mpv_Jni_nativeClientApiVersion(JNIEnv *en
     return static_cast<jlong>(g_api.client_api_version());
 }
 
+JNIEXPORT jboolean JNICALL Java_cn_enaium_mpv_Jni_nativeRenderApiAvailable(
+    JNIEnv *env, jobject) {
+    if (!ensureApiLoaded(env)) return JNI_FALSE;
+    return g_api.render_context_create && g_api.render_context_free &&
+                   g_api.render_context_render && g_api.render_context_update &&
+                   g_api.render_context_report_swap
+               ? JNI_TRUE
+               : JNI_FALSE;
+}
+
 JNIEXPORT void JNICALL Java_cn_enaium_mpv_Jni_nativeWakeup(
     JNIEnv *env, jobject, jlong handle) {
     if (!ensureApiLoaded(env)) return;
@@ -1053,12 +958,18 @@ JNIEXPORT jobjectArray JNICALL Java_cn_enaium_mpv_Jni_nativeCreateRenderContext(
         return errorAndValue(env, MPV_ERROR_INVALID_PARAMETER, nullptr);
     }
 
-    auto *render = new SoftwareRenderContext();
-    render->width = width;
-    render->height = height;
-    render->format = jstringToUtf8(env, format);
-    render->pixels.assign(
-        static_cast<size_t>(width) * static_cast<size_t>(height) * 4u, 0);
+    SoftwareRenderContext *render = nullptr;
+    try {
+        render = new SoftwareRenderContext();
+        render->width = width;
+        render->height = height;
+        render->format = jstringToUtf8(env, format);
+        render->pixels.assign(
+            static_cast<size_t>(width) * static_cast<size_t>(height) * 4u, 0);
+    } catch (const std::bad_alloc &) {
+        delete render;
+        return errorAndValue(env, MPV_ERROR_NOMEM, nullptr);
+    }
 
     mpv_render_param params[2]{};
     params[0].type = MPV_RENDER_PARAM_API_TYPE;

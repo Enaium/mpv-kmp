@@ -1,5 +1,6 @@
 @file:Suppress("DEPRECATION")
 
+import cn.enaium.mpv.build.MpvStatic
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
@@ -15,17 +16,11 @@ plugins {
 group = rootProject.group
 version = rootProject.version
 
-// Headers are taken from the pinned mpv submodule (v0.42.0,
-// b0841e8c4d156b8403dc1876c4cbd9011eb583f3). The library itself is resolved
-// at application link time (`-lmpv`), matching how libmpv is packaged on each
-// operating system; see README.md.
+// Headers are taken from the pinned mpv submodule in mpv/ (v0.42.0,
+// b0841e8c4d156b8403dc1876c4cbd9011eb583f3). Every buildable target gets a
+// merged static libmpv.a (mpv + FFmpeg + libass + libplacebo and their static
+// dependencies) embedded directly into its cinterop klib; see native/build_mpv.py.
 val mpvHeaders = rootProject.file("mpv/include")
-
-// Optional non-system libmpv prefix (e.g. one built from the submodule with
-// meson --prefix). Consumers can also pass `-L` themselves in the final app
-// link; this property is for local builds/tests against a custom install.
-val mpvLibraryDir: String? = providers.gradleProperty("mpv.library.dir").orNull
-    ?: providers.environmentVariable("MPV_LIBRARY_DIR").orNull
 
 kotlin {
     // ==================== JVM ====================
@@ -79,16 +74,53 @@ kotlin {
     }
 
     // ==================== cinterop for every native target ====================
+    // Like sdl-kmp/ffmpeg-kmp, the merged static libmpv.a is embedded in the
+    // produced klib through cinterop's -staticLibrary option. Targets that
+    // cannot be built on this host still produce header bindings while
+    // publishing; CI builds each target on its matching runner.
     targets.withType<KotlinNativeTarget>().configureEach {
+        val targetName = name
+        val canBuild = MpvStatic.isBuildable(rootProject, targetName)
+        val embeddedLibraries = buildList {
+            add("libmpv.a")
+            // HarfBuzz and libplacebo use C++; embed the matching static GNU
+            // runtime so the final Kotlin/Native link does not depend on the
+            // old libstdc++ in K/N's Linux/MinGW sysroot.
+            if (targetName.startsWith("linux") || targetName.startsWith("mingw")) {
+                add("libstdc++_runtime.a")
+            }
+            if (targetName.startsWith("mingw")) {
+                add("libgcc_runtime.a")
+                add("libshcore_runtime.a")
+                add("libpathcch_runtime.a")
+            }
+        }
         compilations.getByName("main") {
             cinterops.create("mpv") {
                 defFile(project.file("src/nativeInterop/cinterop/mpv.def"))
                 includeDirs(mpvHeaders, project.file("src/nativeInterop/cinterop"))
-                if (mpvLibraryDir != null) {
-                    linkerOpts("-L$mpvLibraryDir")
+                if (canBuild) {
+                    val dir = MpvStatic.archiveDir(rootProject, targetName)
+                    extraOpts(
+                        listOf("-libraryPath", dir.absolutePath) +
+                            embeddedLibraries.flatMap { listOf("-staticLibrary", it) },
+                    )
                 }
             }
             defaultSourceSet.kotlin.srcDir("src/nativeMain/kotlin")
+        }
+        if (canBuild) {
+            val dir = MpvStatic.archiveDir(rootProject, targetName)
+            tasks.matching {
+                it.name.startsWith("cinterop") &&
+                    it.name.lowercase().contains("mpv") &&
+                    it.name.endsWith(targetName.replaceFirstChar { c -> c.uppercase() })
+            }.configureEach {
+                dependsOn(rootProject.tasks.named(MpvStatic.taskName(targetName)))
+                embeddedLibraries.forEach { name ->
+                    inputs.file(File(dir, name))
+                }
+            }
         }
     }
 
@@ -108,8 +140,9 @@ kotlin {
 
         jvmMain {
             dependencies {
-                // The JNI bridge discovers libmpv at runtime. Bundle every
-                // desktop classifier; NativeLoader picks the host one.
+                // Every desktop classifier is one self-contained JNI dynamic
+                // library (libmpv and its dependencies are linked in
+                // statically); NativeLoader picks the host one.
                 runtimeOnly(project(":jni-jvm-linux-x86_64"))
                 runtimeOnly(project(":jni-jvm-linux-aarch64"))
                 runtimeOnly(project(":jni-jvm-darwin-x86_64"))
@@ -127,7 +160,8 @@ kotlin {
 
         getByName("androidMain") {
             // Android runs the same JVM JNI code; System.loadLibrary finds
-            // libmpv_jni.so in the APK's jniLibs (packaged by :android-jvm).
+            // the self-contained libmpv_jni.so in the APK's jniLibs
+            // (packaged by :android-jvm).
             kotlin.srcDir("src/jvmMain/kotlin")
             dependencies {
                 api(project(":android-jvm"))
@@ -142,36 +176,6 @@ kotlin {
         }
     }
 
-    // ==================== Native tests ====================
-    // Test executables need to find libmpv at link time and at runtime. Only
-    // the host-native target is runnable on a given machine; the Homebrew
-    // prefix adds the search and rpath entries without baking them into the
-    // published klib (cinterop keeps just `-lmpv`).
-    val hostOsName = System.getProperty("os.name").orEmpty().lowercase()
-    if (hostOsName.contains("mac") || hostOsName.contains("darwin")) {
-        val libraryDir = mpvLibraryDir ?: "/opt/homebrew/lib"
-        targets.withType<KotlinNativeTarget>().configureEach {
-            if (name.startsWith("macos")) {
-                binaries.withType<org.jetbrains.kotlin.gradle.plugin.mpp.TestExecutable>().configureEach {
-                    linkerOpts("-L$libraryDir", "-Wl,-rpath,$libraryDir")
-                }
-            }
-        }
-    }
-    if (hostOsName.contains("linux")) {
-        val arch = System.getProperty("os.arch").orEmpty().lowercase()
-        val libraryDir = when {
-            arch.contains("aarch64") -> "/usr/lib/aarch64-linux-gnu"
-            else -> "/usr/lib/x86_64-linux-gnu"
-        }
-        targets.withType<KotlinNativeTarget>().configureEach {
-            if (name.startsWith("linux")) {
-                binaries.withType<org.jetbrains.kotlin.gradle.plugin.mpp.TestExecutable>().configureEach {
-                    linkerOpts("-L$libraryDir")
-                }
-            }
-        }
-    }
 }
 
 // ==================== Publishing ====================
@@ -189,9 +193,10 @@ mavenPublishing {
         name.set("mpv-kmp")
         description.set(
             "Kotlin Multiplatform bindings for libmpv 0.42.0. " +
-                "Native targets bind client.h through cinterop; the JVM and Android targets use " +
-                "a JNI bridge that loads libmpv at runtime; wasmJs provides an " +
-                "HTMLMediaElement-backed implementation of the same API.",
+                "Native klibs embed statically built libmpv together with FFmpeg, libass and " +
+                "libplacebo; desktop JVM artifacts and the four-ABI Android AAR each ship one " +
+                "self-contained JNI shared library linked from the same static archive; " +
+                "wasmJs provides an HTMLMediaElement-backed implementation of the same API.",
         )
         url.set("https://github.com/Enaium/mpv-kmp")
         inceptionYear.set("2026")
@@ -346,25 +351,33 @@ val publishWasmNpm by tasks.registering(Exec::class) {
     val npmKey = providers.gradleProperty("npm.publish.key")
     val npmTag = providers.gradleProperty("npm.publish.tag").orNull
         ?.takeIf { it.isNotBlank() } ?: "latest"
+    val dryRun = providers.gradleProperty("npm.publish.dryRun").orNull?.toBoolean() == true
     doFirst {
         val key = npmKey.orNull?.takeIf { it.isNotBlank() }
             ?: System.getenv("NODE_AUTH_TOKEN")?.takeIf { it.isNotBlank() }
-            ?: throw GradleException(
+        if (!dryRun && key == null) {
+            throw GradleException(
                 "npm.publish.key is not set: add it to ~/.gradle/gradle.properties, " +
                     "pass -Pnpm.publish.key=<token>, or set NODE_AUTH_TOKEN",
             )
+        }
         // NODE_AUTH_TOKEN is expanded by npm through the environment, so the
         // token never lands in package.json/tarball; .npmrc is on npm's
         // never-publish list anyway.
-        environment("NODE_AUTH_TOKEN", key)
-        wasmNpmDir.resolve(".npmrc").writeText(
-            "//registry.npmjs.org/:_authToken=\${NODE_AUTH_TOKEN}\n",
-        )
+        val npmrc = wasmNpmDir.resolve(".npmrc")
+        if (key != null) {
+            environment("NODE_AUTH_TOKEN", key)
+            npmrc.writeText(
+                "//registry.npmjs.org/:_authToken=\${NODE_AUTH_TOKEN}\n",
+            )
+        } else {
+            npmrc.delete()
+        }
         val args = mutableListOf("npm", "publish", "--access", "public", "--tag", npmTag)
         if (providers.gradleProperty("npm.provenance").orNull?.toBoolean() == true) {
             args += "--provenance"
         }
-        if (providers.gradleProperty("npm.publish.dryRun").orNull?.toBoolean() == true) {
+        if (dryRun) {
             args += "--dry-run"
         }
         commandLine(args)

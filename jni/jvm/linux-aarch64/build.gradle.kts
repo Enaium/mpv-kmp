@@ -5,6 +5,7 @@
  * The module name encodes the classifier (jni-jvm-darwin-aarch64), so this
  * file is identical across the five per-host modules.
  */
+import cn.enaium.mpv.build.MpvStatic
 import org.gradle.internal.os.OperatingSystem
 
 plugins {
@@ -18,6 +19,8 @@ version = rootProject.version
 val classifier = project.name.removePrefix("jni-jvm-")
 val jniOs = classifier.substringBefore('-')
 val jniArch = classifier.substringAfter('-')
+val staticTarget = MpvStatic.classifierTargets.getValue(classifier)
+val staticArchive = MpvStatic.archiveFile(rootProject, staticTarget)
 
 java {
     sourceCompatibility = JavaVersion.VERSION_21
@@ -58,13 +61,12 @@ val linuxCrossCompiler: File? = if (
     null
 }
 
-// Each artifact is built on its matching runner. macOS cross-builds both
-// slices with Xcode, and the Linux x86_64 runner cross-builds aarch64 with
-// gcc-aarch64-linux-gnu; the JNI bridge has no libmpv link dependency, so no
-// target libmpv is needed at build time.
+// Each artifact links the merged static libmpv.a built for its target into
+// one self-contained JNI shared library. The Linux x86_64 runner cross-builds
+// aarch64 with gcc-aarch64-linux-gnu.
 val canBuildHere = when (jniOs) {
     "darwin" -> hostOs.isMacOsX
-    "linux" -> hostOs.isLinux && when (jniArch) {
+    "linux" -> hostOs.isLinux && MpvStatic.isBuildable(rootProject, staticTarget) && when (jniArch) {
         "x86_64" -> !hostArm64
         "aarch64" -> hostArm64 || linuxCrossCompiler != null
         else -> false
@@ -88,6 +90,7 @@ val configureJniLibrary by tasks.registering(Exec::class) {
     group = "build"
     description = "cmake-configures libmpv_jni for $classifier."
     onlyIf { canBuildHere }
+    if (canBuildHere) dependsOn(rootProject.tasks.named(MpvStatic.taskName(staticTarget)))
     val outDir = nativeOutputDir.get().asFile
     val buildDir = cmakeBuildDir.get().asFile
     doFirst {
@@ -102,10 +105,13 @@ val configureJniLibrary by tasks.registering(Exec::class) {
         else -> "linux"
     }
     val crossFlags = if (linuxCrossCompiler != null) {
+        val binDir = linuxCrossCompiler.parentFile
         listOf(
             "-DCMAKE_SYSTEM_NAME=Linux",
             "-DCMAKE_SYSTEM_PROCESSOR=aarch64",
             "-DCMAKE_CXX_COMPILER=${linuxCrossCompiler.absolutePath}",
+            "-DCMAKE_AR=${File(binDir, "aarch64-linux-gnu-ar").absolutePath}",
+            "-DCMAKE_RANLIB=${File(binDir, "aarch64-linux-gnu-ranlib").absolutePath}",
         )
     } else {
         emptyList()
@@ -125,6 +131,7 @@ val configureJniLibrary by tasks.registering(Exec::class) {
             rootProject.file("jni").absolutePath,
             "-DCMAKE_BUILD_TYPE=Release",
             "-DMPV_SOURCE_DIR=${rootProject.file("mpv").absolutePath}",
+            "-DMPV_STATIC_LIBRARY=${staticArchive.absolutePath}",
             "-DJNI_INCLUDE_DIR=$javaHome/include",
             "-DJNI_INCLUDE_DIR_PLATFORM=$javaHome/include/$jniPlatform",
             "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=${outDir.absolutePath}",
@@ -143,6 +150,7 @@ val buildJniLibrary by tasks.registering(Exec::class) {
     inputs.file(rootProject.file("jni/CMakeLists.txt"))
     inputs.file(rootProject.file("jni/mpv_jni.cpp"))
     inputs.dir(rootProject.file("mpv/include"))
+    inputs.file(staticArchive)
     outputs.file(nativeOutputDir.map { it.file(libFile) })
 }
 
@@ -165,8 +173,9 @@ mavenPublishing {
     pom {
         name.set("mpv-kmp-jni-jvm-$classifier")
         description.set(
-            "Prebuilt JNI bridge (libmpv_jni) for mpv-kmp on $jniOs/$jniArch. " +
-                "Loaded automatically by NativeLoader; libmpv is resolved at runtime.",
+            "Self-contained JNI shared library for mpv-kmp on $jniOs/$jniArch: " +
+                "libmpv, FFmpeg, libass, libplacebo and their dependencies are linked " +
+                "statically into libmpv_jni. Loaded automatically by NativeLoader.",
         )
         url.set("https://github.com/Enaium/mpv-kmp")
         inceptionYear.set("2026")

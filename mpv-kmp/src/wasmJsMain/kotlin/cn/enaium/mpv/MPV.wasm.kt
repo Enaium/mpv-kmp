@@ -57,8 +57,12 @@ private class WebMPVClient(externalVideo: HTMLVideoElement?) :
     private val listeners = mutableListOf<Pair<String, (Event) -> Unit>>()
     private val observers = mutableListOf<Observer>()
     private val lastValues = linkedMapOf<Long, MPVNode?>()
+    private val lastRawValues = linkedMapOf<Long, MPVNode?>()
     private var nextObserverId = 0L
-    private var logLevel = "no"
+    private var initialPaused = false
+    private var loopMode = 0 // -1 = infinite, 0 = off, >0 = finite count
+    private var loopRemaining = 0
+    private var logThreshold = 0
 
     private data class Observer(
         val key: Long,
@@ -95,6 +99,13 @@ private class WebMPVClient(externalVideo: HTMLVideoElement?) :
         listen("seeked") { emit(MPVEvent.PlaybackRestart) }
         listen("playing") { emit(MPVEvent.PlaybackRestart) }
         listen("ended") {
+            if (loopRemaining != 0) {
+                if (loopRemaining > 0) loopRemaining--
+                video.currentTime = 0.0
+                if (!initialPaused) playSafelyJs(video)
+                notifyObservers()
+                return@listen
+            }
             emit(
                 MPVEvent.EndFile(
                     reason = MPVEndFileReason.EOF,
@@ -118,14 +129,9 @@ private class WebMPVClient(externalVideo: HTMLVideoElement?) :
                     playlistInsertNumEntries = 0,
                 ),
             )
-            emit(
-                MPVEvent.LogMessage(
-                    prefix = "web",
-                    level = "error",
-                    text = "HTMLMediaElement error $code",
-                    logLevel = 4,
-                ),
-            )
+            emitLog("web", "error", "HTMLMediaElement error $code", 20)
+            emit(MPVEvent.Idle)
+            notifyObservers()
         }
         markInitialized()
     }
@@ -133,10 +139,13 @@ private class WebMPVClient(externalVideo: HTMLVideoElement?) :
     override fun setOption(name: String, value: String) {
         requireOpen()
         when (name) {
-            "pause" -> video.autoplay = false
+            "pause" -> {
+                initialPaused = parseFlag(value)
+                video.autoplay = false
+            }
             "volume" -> video.volume = (value.toDoubleOrNull() ?: 100.0).coerceIn(0.0, 100.0) / 100.0
-            "mute" -> video.muted = value == "yes" || value == "true"
-            "loop-file", "loop-playlist" -> video.loop = value == "yes" || value == "true" || value == "inf"
+            "mute" -> video.muted = parseFlag(value)
+            "loop-file", "loop-playlist" -> setLoopMode(parseLoopText(value))
             "speed" -> video.playbackRate = value.toDoubleOrNull() ?: 1.0
             "fullscreen", "vo", "hwdec", "ao", "audio-device", "config", "input-default-bindings" -> Unit
             else -> throw MPVException(
@@ -153,26 +162,38 @@ private class WebMPVClient(externalVideo: HTMLVideoElement?) :
             "loadfile" -> {
                 val path = args.getOrNull(1)
                     ?: throw MPVException(MPVError.INVALID_PARAMETER, "loadfile requires a path")
+                loopRemaining = if (loopMode > 0) loopMode else 0
+                video.loop = loopMode < 0
                 video.src = path
                 video.load()
-                playSafelyJs(video)
+                if (initialPaused) video.pause() else playSafelyJs(video)
             }
 
             "stop" -> {
+                val hadMedia = video.currentSrc.isNotBlank() || video.readyState.toInt() > 0
                 video.pause()
                 video.removeAttribute("src")
                 video.load()
-                emit(
-                    MPVEvent.EndFile(
-                        MPVEndFileReason.STOP, 0, 0L, 0L, 0,
-                    ),
-                )
+                if (hadMedia) {
+                    emit(
+                        MPVEvent.EndFile(
+                            MPVEndFileReason.STOP, 0, 0L, 0L, 0,
+                        ),
+                    )
+                }
+                emit(MPVEvent.Idle)
+                notifyObservers()
             }
 
             "cycle" -> {
                 val property = args.getOrNull(1) ?: "pause"
                 if (property == "pause") {
-                    if (video.paused) playSafelyJs(video) else video.pause()
+                    if (video.paused) {
+                        initialPaused = false
+                        playSafelyJs(video)
+                    } else {
+                        video.pause()
+                    }
                 } else {
                     throw unsupportedCommand(args[0])
                 }
@@ -182,7 +203,6 @@ private class WebMPVClient(externalVideo: HTMLVideoElement?) :
                 val target = args.getOrNull(1)?.toDoubleOrNull()
                     ?: throw MPVException(MPVError.INVALID_PARAMETER, "seek requires a number")
                 val mode = args.getOrNull(2) ?: "relative"
-                val wasEnded = video.ended
                 video.currentTime = when (mode) {
                     "absolute" -> target
                     "absolute-percent" -> if (video.duration.isFinite()) video.duration * target / 100.0 else 0.0
@@ -194,10 +214,6 @@ private class WebMPVClient(externalVideo: HTMLVideoElement?) :
 
                     else -> video.currentTime + target
                 }
-                // HTMLMediaElement ignores a seek from the ended state until
-                // playback is nudged; do it so the progress bar keeps working
-                // after the file finished.
-                if (wasEnded) playSafelyJs(video)
             }
 
             "set" -> {
@@ -234,14 +250,29 @@ private class WebMPVClient(externalVideo: HTMLVideoElement?) :
         return coerce(value, format)
     }
 
+    override fun getPropertyAsync(replyUserdata: Long, name: String, format: MPVFormat) {
+        requireOpen()
+        try {
+            val value = getProperty(name, format)
+            emit(MPVEvent.GetPropertyReply(replyUserdata, 0, name, value))
+        } catch (e: MPVException) {
+            emit(MPVEvent.GetPropertyReply(replyUserdata, e.errorCode, name, null))
+        }
+    }
+
     override fun setProperty(name: String, value: MPVNode) {
         requireOpen()
         when (name) {
-            "pause" -> if (value.asFlag()) video.pause() else playSafelyJs(video)
+            "pause" -> if (value.asFlag()) {
+                video.pause()
+            } else {
+                initialPaused = false
+                playSafelyJs(video)
+            }
             "volume" -> video.volume = value.asDouble().coerceIn(0.0, 100.0) / 100.0
             "mute" -> video.muted = value.asFlag()
             "speed" -> video.playbackRate = value.asDouble().coerceAtLeast(0.01)
-            "loop-file", "loop-playlist" -> video.loop = value.asFlag()
+            "loop-file", "loop-playlist" -> setLoopMode(parseLoopNode(value))
             "time-pos" -> video.currentTime = value.asDouble().coerceAtLeast(0.0)
             "fullscreen" -> if (value.asFlag()) requestFullscreenJs(video) else exitFullscreenJs()
             "sub-visibility", "sid", "aid", "vid", "af", "vf", "lavfi" -> throw MPVException(
@@ -279,22 +310,20 @@ private class WebMPVClient(externalVideo: HTMLVideoElement?) :
         // libmpv removes every observation sharing this userdata (0 matches
         // all default-argument observations).
         observers.removeAll { it.replyUserdata == replyUserdata }
-        lastValues.keys.removeAll { key ->
-            observers.none { it.key == key }
-        }
+        val activeKeys = observers.mapTo(HashSet()) { it.key }
+        lastValues.keys.removeAll { it !in activeKeys }
+        lastRawValues.keys.removeAll { it !in activeKeys }
     }
 
     override fun requestLogMessages(level: String) {
         requireOpen()
-        logLevel = level
-        if (level != "no") {
-            emit(
-                MPVEvent.LogMessage(
-                    prefix = "web",
-                    level = "info",
-                    text = "libmpv logging is unavailable in the browser; level '$level' recorded",
-                    logLevel = 3,
-                ),
+        logThreshold = parseLogLevel(level)
+        if (logThreshold != 0) {
+            emitLog(
+                "web",
+                "info",
+                "libmpv logging is unavailable in the browser; level '$level' recorded",
+                40,
             )
         }
     }
@@ -319,18 +348,32 @@ private class WebMPVClient(externalVideo: HTMLVideoElement?) :
     }
 
     private fun notifyObserver(observer: Observer) {
-        val value = try {
-            readProperty(observer.name)?.let { coerce(it, observer.format) }
+        val raw = try {
+            readProperty(observer.name)
         } catch (_: MPVException) {
             null
         }
-        if (lastValues[observer.key] != value) {
+        val format = if (raw == null) MPVFormat.NONE else observer.format
+        val value = if (raw == null || observer.format == MPVFormat.NONE) {
+            null
+        } else {
+            coerce(raw, observer.format)
+        }
+        val changed = if (!lastValues.containsKey(observer.key)) {
+            true
+        } else if (observer.format == MPVFormat.NONE) {
+            lastRawValues[observer.key] != raw
+        } else {
+            lastValues[observer.key] != value
+        }
+        if (changed) {
+            lastRawValues[observer.key] = raw
             lastValues[observer.key] = value
             emit(
                 MPVEvent.PropertyChange(
                     observer.name,
                     value,
-                    observer.format,
+                    format,
                     observer.replyUserdata,
                 ),
             )
@@ -355,7 +398,7 @@ private class WebMPVClient(externalVideo: HTMLVideoElement?) :
         "volume" -> MPVNode.DoubleValue(video.volume * 100.0)
         "mute" -> MPVNode.Flag(video.muted)
         "speed" -> MPVNode.DoubleValue(video.playbackRate)
-        "loop-file", "loop-playlist" -> MPVNode.Flag(video.loop)
+        "loop-file", "loop-playlist" -> MPVNode.Flag(loopMode != 0)
         "media-title" -> MPVNode.Text(video.title.ifBlank { video.currentSrc })
         "path" -> MPVNode.Text(video.currentSrc)
         "filename" -> MPVNode.Text(video.currentSrc.substringAfterLast('/'))
@@ -366,7 +409,7 @@ private class WebMPVClient(externalVideo: HTMLVideoElement?) :
         "idle-active" -> MPVNode.Flag(video.currentSrc.isBlank())
         "seeking" -> MPVNode.Flag(video.seeking)
         "paused-for-cache" -> MPVNode.Flag(video.readyState.toInt() < 3 && !video.paused)
-        "fullscreen" -> MPVNode.Flag(false)
+        "fullscreen" -> MPVNode.Flag(document.fullscreenElement != null)
         "sub-visibility" -> MPVNode.Flag(false)
         "sub-text" -> MPVNode.Text("")
         "track-list", "chapters" -> MPVNode.ArrayValue(emptyList())
@@ -400,6 +443,63 @@ private class WebMPVClient(externalVideo: HTMLVideoElement?) :
         MPVFormat.FLAG -> MPVNode.Flag(node.asFlag())
         MPVFormat.INT64 -> MPVNode.Int64(node.asDouble().toLong())
         MPVFormat.DOUBLE -> MPVNode.DoubleValue(node.asDouble())
+    }
+
+    private fun parseFlag(value: String): Boolean =
+        value.trim().lowercase() in setOf("yes", "true", "1")
+
+    private fun parseLoopText(value: String): Int {
+        val normalized = value.trim().lowercase()
+        return when (normalized) {
+            "inf", "yes", "true", "force" -> -1
+            "no", "false", "0" -> 0
+            else -> normalized.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        }
+    }
+
+    private fun parseLoopNode(node: MPVNode): Int = when (node) {
+        is MPVNode.Text -> parseLoopText(node.value)
+        is MPVNode.Flag -> if (node.value) -1 else 0
+        is MPVNode.Int64 -> when {
+            node.value < 0 -> -1
+            node.value == 0L -> 0
+            else -> node.value.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        }
+        is MPVNode.DoubleValue -> when {
+            node.value < 0 -> -1
+            node.value == 0.0 -> 0
+            else -> node.value.coerceAtMost(Int.MAX_VALUE.toDouble()).toInt()
+        }
+        else -> 0
+    }
+
+    private fun setLoopMode(mode: Int) {
+        loopMode = mode
+        loopRemaining = if (mode > 0) mode else 0
+        video.loop = mode < 0
+    }
+
+    private fun parseLogLevel(level: String): Int = when (level.trim().lowercase()) {
+        "fatal" -> 10
+        "error" -> 20
+        "warn" -> 30
+        "info" -> 40
+        "v" -> 50
+        "debug" -> 60
+        "trace" -> 70
+        else -> 0
+    }
+
+    private fun emitLog(prefix: String, level: String, text: String, numericLevel: Int) {
+        if (logThreshold == 0 || numericLevel > logThreshold) return
+        emit(
+            MPVEvent.LogMessage(
+                prefix = prefix,
+                level = level,
+                text = text,
+                logLevel = numericLevel,
+            ),
+        )
     }
 
     private fun unsupportedCommand(name: String): MPVException =

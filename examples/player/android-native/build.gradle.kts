@@ -3,9 +3,9 @@ plugins {
 }
 
 // Builds the Android native player APK from the Kotlin/Native libmain.so
-// produced by :examples:player. libmpv.so comes from the pinned mpv-android
-// tree fetched by the root task, or from MPV_ANDROID_LIBS_DIR when supplied;
-// the native link needs it and the APK runs it at runtime.
+// produced by :examples:player. libmpv, FFmpeg, libass, libplacebo and their
+// dependencies are embedded statically in libmain.so through the
+// :mpv-kmp klib, so the APK needs no libmpv runtime files.
 val androidAbis = mapOf(
     "androidNativeArm64" to "arm64-v8a",
     "androidNativeArm32" to "armeabi-v7a",
@@ -18,16 +18,6 @@ val cxxSharedTriple = mapOf(
     "androidNativeX64" to "x86_64-linux-android",
     "androidNativeX86" to "i686-linux-android",
 )
-
-val providedMpvLibs = providers.environmentVariable("MPV_ANDROID_LIBS_DIR").orNull
-    ?: providers.gradleProperty("mpv.android.libs.dir").orNull
-val mpvLibsRoot = providedMpvLibs?.let(::File)
-    ?: rootProject.layout.buildDirectory.dir("mpv-android-libs").get().asFile
-val fetchAndroidMpvLibs = if (providedMpvLibs == null) {
-    rootProject.tasks.named("fetchAndroidMpvLibs")
-} else {
-    null
-}
 
 fun libcxxShared(target: String): File? {
     val konanData = System.getenv("KONAN_DATA_DIR")
@@ -52,21 +42,16 @@ abstract class PrepareJniLibsTask : DefaultTask() {
     @get:Input
     abstract val cxxShared: MapProperty<String, String>
 
-    @get:Input
-    abstract val mpvLibsDir: Property<String>
-
     @TaskAction
     fun run() {
         val bin = project.layout.projectDirectory.dir("../build/bin").asFile
         val suffix = buildType.get().replaceFirstChar { it.uppercase() }
-        val mpvDir = mpvLibsDir.orNull
         outputDir.get().asFile.deleteRecursively()
         abis.get().forEach { (target, abi) ->
             val src = File(bin, "$target/main${suffix}Shared/libmain.so")
             if (!src.isFile) {
                 throw GradleException(
-                    "Missing $src. Link :examples:player for $target first " +
-                        "(MPV_ANDROID_LIBS_DIR must contain $abi/libmpv.so).",
+                    "Missing $src. Link :examples:player for $target first.",
                 )
             }
             val dst = File(outputDir.get().asFile, abi)
@@ -74,13 +59,6 @@ abstract class PrepareJniLibsTask : DefaultTask() {
             src.copyTo(File(dst, "libmain.so"), overwrite = true)
             cxxShared.orNull?.get(target)?.let { path ->
                 File(path).takeIf { it.isFile }?.copyTo(File(dst, "libc++_shared.so"), overwrite = true)
-            }
-            if (mpvDir != null) {
-                File(mpvDir, abi).listFiles()
-                    ?.filter { it.isFile && it.name.endsWith(".so") }
-                    ?.forEach { it.copyTo(File(dst, it.name), overwrite = true) }
-            } else {
-                logger.warn("MPV_ANDROID_LIBS_DIR is not set; libmpv.so and its dependencies will be missing from the APK.")
             }
         }
     }
@@ -120,7 +98,6 @@ androidComponents {
             cxxShared.set(androidAbis.keys.mapNotNull { target ->
                 libcxxShared(target)?.let { target to it.absolutePath }
             }.toMap())
-            mpvLibsDir.set(mpvLibsRoot.absolutePath)
         }
         androidAbis.keys.forEach { target ->
             val linkTask = project(":examples:player").tasks.named(
@@ -130,7 +107,6 @@ androidComponents {
                 dependsOn(linkTask)
                 inputs.files(linkTask.flatMap { (it as org.jetbrains.kotlin.gradle.tasks.KotlinNativeLink).outputFile })
             }
-            fetchAndroidMpvLibs?.let { linkTask.configure { dependsOn(it) } }
         }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(prepare) { it.outputDir }
     }

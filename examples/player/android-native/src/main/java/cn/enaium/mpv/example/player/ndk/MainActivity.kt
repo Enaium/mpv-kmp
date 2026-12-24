@@ -29,11 +29,23 @@ class MainActivity : SDLActivity() {
 
     override fun getLibraries(): Array<String> = arrayOf("main")
 
+    override fun getArguments(): Array<String> =
+        arrayOf(File(filesDir, "sample.webm").absolutePath)
+
     private fun copySample() {
         val sample = File(filesDir, "sample.webm")
-        if (sample.isFile) return
-        assets.open("sample.webm").use { input ->
-            sample.outputStream().use { output -> input.copyTo(output) }
+        val partial = File(sample.parentFile, "${sample.name}.part")
+        try {
+            assets.open("sample.webm").use { input ->
+                partial.outputStream().use { output -> input.copyTo(output) }
+            }
+            if (!partial.renameTo(sample)) {
+                partial.copyTo(sample, overwrite = true)
+                partial.delete()
+            }
+        } catch (t: Throwable) {
+            partial.delete()
+            throw t
         }
     }
 

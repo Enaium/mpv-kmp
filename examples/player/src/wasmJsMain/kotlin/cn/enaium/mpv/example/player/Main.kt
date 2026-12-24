@@ -46,7 +46,12 @@ fun main() {
         // tabs throttle RAF to zero frames, while the player still needs to
         // advance after the user starts playback.
         fun tick() {
-            if (step()) window.setTimeout({ tick(); null }, 16) else done()
+            try {
+                if (step()) window.setTimeout({ tick(); null }, 16) else done()
+            } catch (t: Throwable) {
+                done()
+                throw t
+            }
         }
         window.setTimeout({ tick(); null }, 16)
     }

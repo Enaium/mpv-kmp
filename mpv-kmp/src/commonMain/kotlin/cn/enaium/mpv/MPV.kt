@@ -23,7 +23,6 @@ package cn.enaium.mpv
  * ```kotlin
  * val player = MPV.create {
  *     setOption("vo", "libmpv")
- *     setOption("hwdec", "auto")
  * }
  * player.initialize()
  * player.events.collect { event -> ... }

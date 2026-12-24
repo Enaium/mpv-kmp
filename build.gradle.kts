@@ -1,5 +1,6 @@
-import java.net.URI
-import java.security.MessageDigest
+import cn.enaium.mpv.build.BuildStaticMpvTask
+import cn.enaium.mpv.build.MpvStatic
+import cn.enaium.mpv.build.PrepareMpvStaticSourcesTask
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform) apply false
@@ -17,81 +18,34 @@ allprojects {
     version = "1.0.1-fixed.0.42.0"
 }
 
-// ==================== Android example runtime ====================
-// mpv-android's release APK is the canonical Android libmpv build: libmpv
-// plus its FFmpeg/libplacebo/libass dependency set, for every ABI this
-// repository targets. The examples use it when MPV_ANDROID_LIBS_DIR is not
-// set, so `:examples:player:android*:assembleDebug` works from a clean
-// checkout. The APK is GPL-2.0-or-later; it is never included in the published
-// mpv-kmp artifacts.
-val mpvAndroidRelease = "2026-09-17"
-val mpvAndroidApkUrl =
-    "https://github.com/mpv-android/mpv-android/releases/download/$mpvAndroidRelease/" +
-        "app-default-universal-release.apk"
-val mpvAndroidApkSha256 = "c3b505e45b919b767b9867e7f0d16fd823d77bc7c9a6e6b181b80ea60c018a70"
-val mpvAndroidApk = layout.buildDirectory.file("downloads/mpv-android-$mpvAndroidRelease.apk")
-val mpvAndroidLibs = layout.buildDirectory.dir("mpv-android-libs")
+// ==================== Static libmpv ====================
+// `native/build_mpv.py` builds mpv + FFmpeg + libass + libplacebo and their
+// static dependencies from pinned source tarballs, then merges everything into
+// one self-contained libmpv.a per target. The archive is embedded directly in
+// the Kotlin/Native klib and linked into the single JNI shared library.
+val staticMpvScript = rootProject.file("native/build_mpv.py")
 
-abstract class DownloadVerifiedFile : DefaultTask() {
-
-    @get:Input
-    abstract val sourceUrl: Property<String>
-
-    @get:Input
-    abstract val sha256: Property<String>
-
-    @get:OutputFile
-    abstract val outputFile: RegularFileProperty
-
-    @TaskAction
-    fun download() {
-        val target = outputFile.get().asFile
-        if (target.isFile && digest(target) == sha256.get()) return
-        target.parentFile.mkdirs()
-        val partial = File(target.parentFile, "${target.name}.part")
-        logger.lifecycle("Downloading ${sourceUrl.get()}")
-        URI(sourceUrl.get()).toURL().openStream().use { input ->
-            partial.outputStream().use { output -> input.copyTo(output) }
-        }
-        val actual = digest(partial)
-        check(actual == sha256.get()) {
-            "Checksum mismatch for ${sourceUrl.get()}: expected ${sha256.get()}, got $actual"
-        }
-        if (!partial.renameTo(target)) {
-            partial.copyTo(target, overwrite = true)
-            partial.delete()
-        }
-    }
-
-    private fun digest(file: File): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                md.update(buffer, 0, read)
-            }
-        }
-        return md.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
-    }
+val prepareMpvStaticSources = tasks.register<PrepareMpvStaticSourcesTask>("prepareMpvStaticSources") {
+    group = "build"
+    description = "Downloads and extracts the pinned sources used for static libmpv builds."
+    scriptFile.set(staticMpvScript)
+    projectRoot.set(rootProject.projectDir.absolutePath)
+    cacheDir.set(MpvStatic.cacheDir(rootProject).absolutePath)
+    sourcesDir.set(MpvStatic.sourcesDir(rootProject))
 }
 
-val downloadMpvAndroidApk = tasks.register<DownloadVerifiedFile>("downloadMpvAndroidApk") {
-    sourceUrl.set(mpvAndroidApkUrl)
-    sha256.set(mpvAndroidApkSha256)
-    outputFile.set(mpvAndroidApk)
-}
-
-val fetchAndroidMpvLibs = tasks.register<Sync>("fetchAndroidMpvLibs") {
-    group = "android"
-    description = "Extracts the pinned mpv-android native libraries into build/mpv-android-libs/<abi>."
-    dependsOn(downloadMpvAndroidApk)
-    from(zipTree(mpvAndroidApk.get().asFile)) {
-        include("lib/*/*.so")
-        // libplayer.so is mpv-android's activity JNI, not part of libmpv.
-        exclude("lib/*/libplayer.so")
-        eachFile { path = path.substringAfter("lib/") }
+MpvStatic.targets.forEach { target ->
+    tasks.register<BuildStaticMpvTask>(MpvStatic.taskName(target)) {
+        group = "build"
+        description = "Builds the merged static libmpv.a for $target."
+        targetName.set(target)
+        projectRoot.set(rootProject.projectDir.absolutePath)
+        scriptFile.set(staticMpvScript)
+        cacheDir.set(MpvStatic.cacheDir(rootProject).absolutePath)
+        sourcesDir.set(MpvStatic.sourcesDir(rootProject).absolutePath)
+        workDir.set(MpvStatic.workDir(rootProject, target).absolutePath)
+        outputDir.set(MpvStatic.archiveDir(rootProject, target))
+        dependsOn(prepareMpvStaticSources)
+        onlyIf { MpvStatic.isBuildable(rootProject, target) }
     }
-    into(mpvAndroidLibs)
 }

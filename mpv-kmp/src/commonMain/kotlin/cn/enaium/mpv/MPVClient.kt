@@ -15,13 +15,16 @@
  * along with this program; if not, see <https://www.gnu.org/licenses/>.
  */
 
+@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+
 package cn.enaium.mpv
 
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicReference
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlin.concurrent.Volatile
 
 /** Lifecycle of an [MPVClient]. */
 enum class MPVState {
@@ -111,6 +114,16 @@ interface MPVClient : AutoCloseable {
         getProperty(name, MPVFormat.FLAG)?.booleanOrNull()
 
     /**
+     * Queues an asynchronous property read; its reply arrives as
+     * [MPVEvent.GetPropertyReply].
+     */
+    fun getPropertyAsync(
+        replyUserdata: Long,
+        name: String,
+        format: MPVFormat = MPVFormat.NODE,
+    )
+
+    /**
      * Sets a property from an [MPVNode], using `MPV_FORMAT_NODE`, which lets
      * libmpv convert between types.
      *
@@ -189,44 +202,44 @@ internal abstract class MPVClientBase(
 
     final override val events: Flow<MPVEvent> = dispatcher.asSharedFlow()
 
-    @Volatile
-    private var currentState: MPVState = MPVState.CREATED
+    private val stateRef = AtomicReference(MPVState.CREATED)
+    private val shutdownEmitted = AtomicBoolean(false)
 
-    @Volatile
-    private var shutdownEmitted = false
-
-    final override val state: MPVState get() = currentState
+    final override val state: MPVState get() = stateRef.load()
 
     protected fun markInitialized() {
-        check(currentState == MPVState.CREATED) {
-            "MPVClient.initialize() called in state $currentState"
+        check(stateRef.compareAndSet(MPVState.CREATED, MPVState.INITIALIZED)) {
+            "MPVClient.initialize() called in state ${stateRef.load()}"
         }
-        currentState = MPVState.INITIALIZED
     }
 
     protected fun requireOpen() {
-        check(currentState != MPVState.CLOSED) { "MPVClient is closed" }
+        check(stateRef.load() != MPVState.CLOSED) { "MPVClient is closed" }
     }
 
     protected fun requireInitialized() {
         requireOpen()
-        check(currentState == MPVState.INITIALIZED) {
-            "MPVClient must be initialized before this call (state=$currentState)"
+        check(stateRef.load() == MPVState.INITIALIZED) {
+            "MPVClient must be initialized before this call (state=${stateRef.load()})"
         }
     }
 
     protected fun emit(event: MPVEvent) {
-        if (event is MPVEvent.Shutdown) {
-            if (shutdownEmitted) return
-            shutdownEmitted = true
+        if (event is MPVEvent.Shutdown && !shutdownEmitted.compareAndSet(false, true)) {
+            return
         }
         dispatcher.tryEmit(event)
     }
 
     final override fun close() {
-        if (currentState == MPVState.CLOSED) return
-        currentState = MPVState.CLOSED
-        stopEventPumpAndDestroy()
+        while (true) {
+            val current = stateRef.load()
+            if (current == MPVState.CLOSED) return
+            if (stateRef.compareAndSet(current, MPVState.CLOSED)) {
+                stopEventPumpAndDestroy()
+                return
+            }
+        }
     }
 
     /** Stops the event worker, then destroys the native handle or web element. */

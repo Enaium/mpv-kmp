@@ -78,9 +78,26 @@ data class MPVCapabilities(
             MPVFeature.CUSTOM_PROTOCOLS,
         )
 
-        internal fun native(platform: String): MPVCapabilities = MPVCapabilities(
+        internal fun native(
+            platform: String,
+            renderApiAvailable: Boolean = true,
+        ): MPVCapabilities = MPVCapabilities(
             platform,
-            ALL_FEATURES.associateWith { MPVSupport.SUPPORTED },
+            ALL_FEATURES.associateWith { feature ->
+                when (feature) {
+                    // The self-contained static build has no TLS backend yet;
+                    // HTTP and local files work.
+                    MPVFeature.NETWORK_STREAMS -> MPVSupport.PARTIAL
+                    // Optional mpv features intentionally omitted from the
+                    // static dependency tree (see README.md).
+                    MPVFeature.HARDWARE_DECODING,
+                    MPVFeature.SCRIPTING,
+                    MPVFeature.SHADERS -> MPVSupport.UNSUPPORTED
+                    MPVFeature.RENDER_API ->
+                        if (renderApiAvailable) MPVSupport.SUPPORTED else MPVSupport.UNSUPPORTED
+                    else -> MPVSupport.SUPPORTED
+                }
+            },
         )
 
         /** Defaults for the HTMLMediaElement backend; overridden per feature. */

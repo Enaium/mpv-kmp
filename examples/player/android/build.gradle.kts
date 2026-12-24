@@ -22,22 +22,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     sourceSets["main"].assets.srcDir("../src/commonMain/resources")
-    // Use an explicit MPV_ANDROID_LIBS_DIR when given; otherwise package the
-    // pinned mpv-android libraries fetched by the root task. Without these the
-    // JNI bridge cannot dlopen libmpv at runtime.
-    val providedMpvLibs = providers.environmentVariable("MPV_ANDROID_LIBS_DIR").orNull
-        ?: providers.gradleProperty("mpv.android.libs.dir").orNull
-    val mpvLibsRoot = providedMpvLibs?.let(::File)
-        ?: rootProject.layout.buildDirectory.dir("mpv-android-libs").get().asFile
-    if (providedMpvLibs == null) {
-        // The fetched tree reaches the APK through this source dir. An
-        // explicit tree is already packaged by :android-jvm; adding it here
-        // would create duplicate lib/<abi>/*.so entries.
-        sourceSets["main"].jniLibs.srcDir(mpvLibsRoot)
-        tasks.named("preBuild") {
-            dependsOn(rootProject.tasks.named("fetchAndroidMpvLibs"))
-        }
-    }
+    // libmpv and its native dependency closure are packaged transitively by
+    // :android-jvm, so the APK needs no manual jniLibs copying.
 }
 
 dependencies {

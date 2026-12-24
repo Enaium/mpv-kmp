@@ -14,12 +14,12 @@ reported through `MPVClient.capabilities`.
 
 | Platform | KMP target | Backend |
 |---|---|---|
-| JVM (macOS/Linux/Windows) | `jvm` | `libmpv_jni` bridge, libmpv resolved at runtime |
-| Android (JVM) | `android` | same bridge in an AAR; four ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`), 16 KiB page-aligned |
-| macOS | `macosArm64`, `macosX64` | cinterop (`mpv/client.h`, `mpv/render.h`) + `-lmpv` |
-| Linux | `linuxX64`, `linuxArm64` | cinterop + `-lmpv` |
-| Windows | `mingwX64` | cinterop + `-lmpv` |
-| Android native | `androidNativeArm64`, `androidNativeArm32`, `androidNativeX64`, `androidNativeX86` | cinterop + `-lmpv`, 16 KiB page-aligned `libmain.so` |
+| JVM (macOS/Linux/Windows) | `jvm` | one self-contained `libmpv_jni` shared library linked from static `libmpv.a` |
+| Android (JVM) | `android` | one self-contained `libmpv_jni.so` per ABI in an AAR; four ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`), 16 KiB page-aligned |
+| macOS | `macosArm64`, `macosX64` | cinterop with static `libmpv.a` embedded in the klib |
+| Linux | `linuxX64`, `linuxArm64` | cinterop with static `libmpv.a` embedded in the klib |
+| Windows | `mingwX64` | cinterop with static `libmpv.a` embedded in the klib |
+| Android native | `androidNativeArm64`, `androidNativeArm32`, `androidNativeX64`, `androidNativeX86` | cinterop with static `libmpv.a` embedded in the klib, 16 KiB page-aligned |
 | Web | `wasmJs` | `HTMLVideoElement` backend, no libmpv |
 
 Not provided: Windows arm64 and Linux arm32 (no Kotlin/Native targets), and
@@ -27,79 +27,50 @@ iOS/tvOS (outside this binding's scope). The JVM artifacts cover
 `linux-x86_64`, `linux-aarch64`, `darwin-x86_64`, `darwin-aarch64` and
 `windows-x86_64`.
 
-## libmpv is a runtime dependency
+## Static libmpv compilation
 
-Unlike [sdl-kmp](https://github.com/Enaium/sdl-kmp), this repository does **not**
-compile the player into the bindings. libmpv pulls in FFmpeg, libass,
-libplacebo, font shaping and platform audio/video APIs; bundling that stack for
-nine targets would force a particular codec/licensing/build configuration on
-every consumer. Instead:
+No runtime library packaging or extraction is involved. `native/build_mpv.py`
+builds the complete stack from pinned tarballs and merges every archive into a
+single self-contained `libmpv.a` for each target:
 
-- headers are always the pinned ones from the `mpv` submodule;
-- Kotlin/Native klibs carry `-lmpv` as a linker option, so the final application
-  links against the target's libmpv;
-- the JVM/Android JNI bridge `dlopen`s libmpv at runtime and fails with a
-  descriptive `UnsatisfiedLinkError` naming the search path and the
-  `MPV_KMP_LIBRARY` override if it is absent.
+- mpv 0.42.0 from the pinned submodule;
+- FFmpeg 9.0.2 (static, built-in codecs/containers/formats, no external codec
+  libraries);
+- libplacebo 7.387.0, libass 0.17.5, FreeType 2.15.0, FriBidi 1.0.18 and
+  HarfBuzz 15.1.0;
+- Fontconfig 2.18.4 + Expat 2.7.3 on Linux/Android, ALSA 1.2.14 on Linux;
+- CoreAudio on macOS, WASAPI on Windows, AudioTrack/OpenSL ES on Android.
 
-Install libmpv:
+The Gradle tasks `prepareMpvStaticSources` and `buildStaticMpv_<target>` drive
+the script. Sources are verified by SHA-256 and cached under
+`build/static-mpv/cache`; build trees and merged archives live under
+`build/static-mpv/`. Nothing is downloaded at application runtime.
 
-```bash
-# macOS
-brew install mpv
+- **Kotlin/Native:** the merged archive is embedded directly in the cinterop
+  klib (`-libraryPath` + `-staticLibrary libmpv.a`) and then into the final
+  executable or shared library, just like sdl-kmp/ffmpeg-kmp. `mpv.def` only
+  carries platform system libraries/frameworks. The published klib is built on
+  a runner that can produce its static `libmpv.a` (natively or cross-compiled),
+  so there is no `-lmpv` or runtime rpath.
+- **JVM/Android JNI:** the merged archive is linked into the single
+  `libmpv_jni` dynamic library (`jni/CMakeLists.txt`); the bridge calls
+  `mpv_*` symbols directly. `NativeLoader` extracts only that one shared
+  library from the classifier/AAR and loads it. No `libmpv.so`/`.dylib`/`.dll`
+  or dependency libraries are shipped or searched at runtime.
 
-# Debian / Ubuntu
-sudo apt install libmpv-dev
+Build requirements on `PATH`: `meson`, `ninja`, `pkg-config`, `make`,
+`python3` (the script bootstraps a local `jinja2` venv if missing), `gperf`,
+`cmake`, and a host C/C++ toolchain. Android builds use the NDK from
+`ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT`, or the SDK's `ndk/` directory. Cross
+targets need their cross compiler (`aarch64-linux-gnu-*`,
+`x86_64-w64-mingw32-*`).
 
-# Fedora
-sudo dnf install mpv-libs-devel
-
-# Windows: put libmpv's mpv-2.dll next to the application or on PATH
-# (or set MPV_KMP_LIBRARY to its absolute path)
-```
-
-For JVM/Android, `MPV_KMP_LIBRARY=/absolute/path/to/libmpv.so` overrides the
-default search. Kotlin/Native builds can point at a custom install with
-`-Pmpv.library.dir=/prefix/lib` (or `MPV_LIBRARY_DIR`).
-
-### Building libmpv from the pinned submodule
-
-```bash
-git submodule update --init --recursive
-
-# Install mpv's build dependencies first (see DOCS/compile-windows.md and
-# meson setup output for the exact list), then:
-meson setup build/libmpv mpv \
-  --buildtype=release --prefix="$PWD/build/libmpv-install" \
-  -Dlibmpv=true -Dcplayer=false
-ninja -C build/libmpv install
-```
-
-`mpv/ci/build-macos.sh`, `mpv/ci/build-msys2.sh` and
-`mpv/ci/build-mingw64.sh` are upstream's own per-platform build scripts.
-Android libmpv builds need the NDK and a cross file; place `libmpv.so` and all
-of its runtime `.so` dependencies per ABI and pass the tree to the AAR build:
-
-```bash
-MPV_ANDROID_LIBS_DIR=/path/to/libmpv-android ./gradlew :android-jvm:assembleRelease
-# /path/to/libmpv-android/{arm64-v8a,armeabi-v7a,x86,x86_64}/*.so
-```
-
-Without `MPV_ANDROID_LIBS_DIR` the AAR still ships the four `libmpv_jni.so`
-bridges; the consuming app must provide libmpv and its runtime `.so` files
-itself (for example in its own `jniLibs`). When the property is set, every
-`.so` in each ABI directory (except `libmpv_jni.so`/`libplayer.so`) is packaged.
-The bridge is safe to ship either way because loading is lazy.
-
-The example APKs are self-contained: their Gradle builds use a pinned
-[mpv-android](https://github.com/mpv-android/mpv-android) universal release
-(`2026-09-17`) when `MPV_ANDROID_LIBS_DIR` is not set. The
-`fetchAndroidMpvLibs` task downloads that APK, verifies its SHA-256, and
-extracts `libmpv.so` plus the FFmpeg dependency set into
-`build/mpv-android-libs/<abi>/`. That runtime is GPL-2.0-or-later and is never
-included in the published `mpv-kmp` artifacts. Use
-`MPV_ANDROID_LIBS_DIR` / `-Pmpv.android.libs.dir` with a libmpv built from the
-pinned 0.42.0 submodule when an exact-version runtime is required.
+The static configuration intentionally disables optional features that would
+add large external dependency trees or GPU driver surfaces (Vulkan/OpenGL/
+D3D11 GPU renderers, libplacebo shader compilers, libcurl/TLS, scripting,
+optical discs, and external codec libraries). Software decoding, audio output,
+subtitles (CoreText/DirectWrite/Fontconfig), the software render API, and the
+full client API/event system are available.
 
 ## Usage
 
@@ -111,11 +82,10 @@ import kotlinx.coroutines.launch
 
 fun main() = kotlinx.coroutines.runBlocking {
     MPV.create {
-        setOption("vo", "gpu-next")
-        setOption("hwdec", "auto-safe")
+        setOption("vo", "libmpv")
     }.use { player ->
         player.initialize()
-        val events = launch {
+        val events = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             player.events
                 .takeWhile { it !is MPVEvent.EndFile }
                 .collect { event ->
@@ -145,8 +115,8 @@ fun main() = kotlinx.coroutines.runBlocking {
 
 The API mirrors libmpv's synchronous client API: options before
 `initialize()`, commands, properties in `STRING`/`FLAG`/`INT64`/`DOUBLE`/`NODE`
-formats, property observation, synchronous and asynchronous commands, log
-messages and the full event set. `MPVNode` is an immutable copy of `mpv_node`
+formats, property observation, synchronous and asynchronous commands/property
+reads, log messages and the full event set. `MPVNode` is an immutable copy of `mpv_node`
 (`Text`, `Flag`, `Int64`, `DoubleValue`, `ArrayValue`, `MapValue`,
 `BytesValue`), so no native pointer escapes the binding.
 
@@ -181,10 +151,13 @@ player.capabilities.platform                 // "jvm" | "android" | "native" | "
 player.capabilities.support(MPVFeature.SHADERS) // SUPPORTED | PARTIAL | EMULATED | UNSUPPORTED
 ```
 
-On desktop/Android every libmpv feature is `SUPPORTED`; in the browser,
-`loadfile`/playback/volume/properties are supported or partially supported,
-while the render API, shaders, scripting and custom protocols are
-`UNSUPPORTED`.
+On desktop/Android the client API, property observation, async commands,
+software video output, audio output, subtitles and the software render API are
+`SUPPORTED`. The static build disables hardware decoding, GPU shaders/scripting
+and external codec libraries, and supports HTTP but not TLS network streams
+(`NETWORK_STREAMS` is `PARTIAL`). In the browser, `loadfile`/playback/volume/
+properties are supported or partially supported, while the render API, shaders,
+scripting and custom protocols are `UNSUPPORTED`.
 
 ## Web backend
 
@@ -233,13 +206,14 @@ generated TypeScript declarations ship with the package.
 ## Project layout
 
 ```
-mpv/                     pinned mpv 0.42.0 source (headers for cinterop)
+mpv/                     pinned mpv 0.42.0 source (headers + static build)
+native/                  static libmpv/dependency build script + macOS/Linux compat shims
 mpv-kmp/                 the published KMP library
   src/commonMain         API, nodes, events, errors, capabilities
   src/nativeMain         cinterop implementation
   src/jvmMain            JNI implementation + NativeLoader
   src/wasmJsMain         HTMLMediaElement implementation + JS/TypeScript exports
-  src/nativeInterop      mpv.def
+  src/nativeInterop      mpv.def (system libraries only; libmpv.a is embedded)
 jni/                     JNI bridge (C++), CMake, Android AAR, per-host modules
 examples/mpv_cli         JVM command-line player
 examples/player          SDL3 + Dear ImGui player (JVM/native/Android) + wasmJs browser
@@ -250,14 +224,18 @@ examples/player/android-native  Android native player APK (libmain.so)
 ## Build and test
 
 ```bash
-# host JVM: real libmpv; loads a generated WAV and plays it to EOF
+# host JVM: self-contained JNI library; loads a generated WAV and plays it to EOF
 ./gradlew :mpv-kmp:jvmTest
 
 # host native (macOS example; Linux/Windows use the matching target)
+# The klib embeds the statically built libmpv.a.
 ./gradlew :mpv-kmp:macosArm64Test
 
-# compile bindings for every configured target (no target libmpv required
-# for klib compilation)
+# build a merged static libmpv.a directly for one target
+./gradlew buildStaticMpv_macosArm64
+
+# compile bindings for every configured target; matching toolchains also build
+# the embedded static libmpv.a
 ./gradlew :mpv-kmp:compileKotlinMacosX64 :mpv-kmp:compileKotlinLinuxX64 \
   :mpv-kmp:compileKotlinLinuxArm64 :mpv-kmp:compileKotlinMingwX64 \
   :mpv-kmp:compileKotlinAndroidNativeArm64 \
@@ -275,21 +253,17 @@ examples/player/android-native  Android native player APK (libmain.so)
 ./gradlew :examples:player:jvmRun
 SDL_VIDEO_DRIVER=dummy ./gradlew :examples:player:jvmRun --args="--no-audio --frames 300"
 
-# native desktop player (macOS/Linux/Windows; libmpv must be installed)
+# native desktop player (macOS/Linux/Windows; libmpv is linked statically)
 ./gradlew :examples:player:linkDebugExecutableMacosArm64
 SDL_VIDEO_DRIVER=dummy MPV_KMP_FRAMES=120 MPV_KMP_NO_AUDIO=1 \
   MPV_KMP_FILE="$PWD/examples/player/src/commonMain/resources/sample.webm" \
   ./examples/player/build/bin/macosArm64/debugExecutable/player.kexe
 
-# Android JVM APK (fetches the pinned libmpv/FFmpeg ABI tree automatically)
+# Android JVM APK (AAR contains one static-linked libmpv_jni.so per ABI)
 ./gradlew :examples:player:android:assembleDebug
-# optional explicit runtime tree or prefetch:
-MPV_ANDROID_LIBS_DIR=/path/to/android-libs ./gradlew :examples:player:android:assembleDebug
-./gradlew fetchAndroidMpvLibs
 
-# Android native APK (same automatic runtime tree)
+# Android native APK (libmpv is embedded statically in libmain.so)
 ./gradlew :examples:player:android-native:assembleDebug
-MPV_ANDROID_LIBS_DIR=/path/to/android-libs ./gradlew :examples:player:android-native:assembleDebug
 
 # browser player
 ./gradlew :examples:player:copyWebAssets
@@ -310,29 +284,31 @@ activities lock landscape, hide system bars, and scale ImGui by display density;
 Play at EOF seeks to the start and resumes.
 
 `jvmTest` verifies the full JNI path: player creation, initialization,
-properties, observation and playback of a generated WAV to `EndFile(EOF)`.
-`macosArm64Test` verifies the cinterop path (creation, properties, property
-events). Both need a host libmpv (`brew install mpv` on macOS).
+properties, observation and playback of a generated WAV to `EndFile(EOF)`
+using the self-contained JNI library. `macosArm64Test` verifies the cinterop
+path (creation, properties, property events) using the statically built
+`libmpv.a` embedded in the klib.
 
 ## Publishing
 
 | Artifact | Contents |
 |---|---|
 | `cn.enaium.mpv:mpv-kmp:1.0.1-fixed.0.42.0` | common API, native klibs, JVM/wasm variants |
-| `cn.enaium.mpv:mpv-kmp-jni-jvm-linux-x86_64` | `libmpv_jni.so` |
-| `cn.enaium.mpv:mpv-kmp-jni-jvm-linux-aarch64` | `libmpv_jni.so` |
-| `cn.enaium.mpv:mpv-kmp-jni-jvm-darwin-x86_64` | `libmpv_jni.dylib` |
-| `cn.enaium.mpv:mpv-kmp-jni-jvm-darwin-aarch64` | `libmpv_jni.dylib` |
-| `cn.enaium.mpv:mpv-kmp-jni-jvm-windows-x86_64` | `mpv_jni.dll` |
-| `cn.enaium.mpv:mpv-kmp-android-jvm` | AAR with four `libmpv_jni.so` ABIs |
+| `cn.enaium.mpv:mpv-kmp-jni-jvm-linux-x86_64` | self-contained `libmpv_jni.so` (static libmpv/FFmpeg/libass/libplacebo inside) |
+| `cn.enaium.mpv:mpv-kmp-jni-jvm-linux-aarch64` | self-contained `libmpv_jni.so` (static libmpv/FFmpeg/libass/libplacebo inside) |
+| `cn.enaium.mpv:mpv-kmp-jni-jvm-darwin-x86_64` | self-contained `libmpv_jni.dylib` (static libmpv/FFmpeg/libass/libplacebo inside) |
+| `cn.enaium.mpv:mpv-kmp-jni-jvm-darwin-aarch64` | self-contained `libmpv_jni.dylib` (static libmpv/FFmpeg/libass/libplacebo inside) |
+| `cn.enaium.mpv:mpv-kmp-jni-jvm-windows-x86_64` | self-contained `mpv_jni.dll` (static libmpv/FFmpeg/libass/libplacebo inside) |
+| `cn.enaium.mpv:mpv-kmp-android-jvm` | AAR with four self-contained `libmpv_jni.so` ABIs |
 | `@enaium/mpv-kmp` (npm) | compiled Kotlin/Wasm browser backend with JS/TypeScript exports |
 
-Each JNI module builds only on its matching host; build every artifact on its
-runner before publishing. `.github/workflows/test.yml` publishes the artifacts
-to Maven Local, runs the JVM/native tests and the desktop player headless.
-`.github/workflows/publish.yml` publishes Maven Central coordinates from their
-matching runners. The npm package is published locally with
-`:mpv-kmp:publishWasmNpm`.
+Each JNI module links the static archive for its target (cross-compiling is
+supported where the matching cross compiler/NDK is installed). Build every
+artifact on a runner that can produce its static libmpv.a before publishing.
+`.github/workflows/test.yml` publishes the artifacts to Maven Local, runs the
+JVM/native tests and the desktop player headless. `.github/workflows/publish.yml`
+publishes Maven Central coordinates from their matching runners. The npm
+package is published locally with `:mpv-kmp:publishWasmNpm`.
 
 The wasmJs target also builds a standalone Kotlin/Wasm executable with
 `@JsExport` functions (`createPlayer`, `initialize`, `command`,
@@ -357,15 +333,16 @@ tarball without uploading.
   through cinterop for applications that own an OpenGL/Metal/Vulkan/D3D11
   context; a high-level GPU render context is not provided by this revision.
 - Web: no libmpv semantics beyond what `HTMLMediaElement` exposes.
-- The JNI bridge is dynamically loaded and is deliberately not linked against
-  a specific libmpv build, so one artifact works with any 2.x-compatible
-  libmpv. It checks the client API version only through
-  `MPV.clientApiVersion()`; the pinned headers guarantee the ABI used.
+- The JNI bridge links the pinned static libmpv directly into its one shared
+  library; the client API version is reported through `MPV.clientApiVersion()`
+  and the pinned headers guarantee the ABI used.
 
 ## License
 
 The project is licensed under **GPL-2.0-or-later** (see `LICENSE`). The `mpv`
-submodule retains its own GPL-2.0-or-later/LGPL-2.1-or-later licensing;
-libmpv's runtime license depends on how it was built. The Android example
-runtime fetched from mpv-android is a GPL-2.0-or-later build and is not part of
-the published library artifacts.
+submodule retains its own GPL-2.0-or-later/LGPL-2.1-or-later licensing.
+The static archives embedded in klibs and JNI artifacts link libmpv (GPL) with
+FFmpeg (GPL build), libass (ISC), libplacebo (LGPL), FreeType, FriBidi,
+HarfBuzz, Fontconfig, Expat and ALSA; redistributors must comply with those
+projects' licenses. The upstream `LICENSE*` files are in their respective
+sources under `mpv/` and downloaded dependency trees.

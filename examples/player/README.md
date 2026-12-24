@@ -33,46 +33,41 @@ SDL_VIDEO_DRIVER=dummy MPV_KMP_FRAMES=120 MPV_KMP_NO_AUDIO=1 \
 ```
 
 The same `PlayerApp` uses the native `MPVRenderContext` (software renderer),
-SDL3 and Dear ImGui. The Homebrew (`/opt/homebrew/lib`) or Linux multiarch
-libmpv prefix is auto-detected and added as search path/rpath; override it with
-`MPV_LIBRARY_DIR` when libmpv lives elsewhere. The library must still be
-installed for the runtime.
+SDL3 and Dear ImGui. mpv, FFmpeg, libass, libplacebo and their dependencies
+are compiled statically and embedded in the `:mpv-kmp` klib
+(`native/build_mpv.py` / `buildStaticMpv_<target>`), so the executable links
+the archive directly; there is no `mpv-runtime/` directory or rpath to manage.
 
 ## Android JVM
 
 ```bash
 ./gradlew :examples:player:android:assembleDebug
-# optional explicit libmpv/FFmpeg ABI tree:
-MPV_ANDROID_LIBS_DIR=/path/to/android-libs ./gradlew :examples:player:android:assembleDebug
 ```
 
 `MainActivity` extends `SDLActivity`, loads `sdl_jni` and `mpv_jni`, copies the
 bundled sample to `cacheDir`, and runs the shared `PlayerApp` on SDL's thread.
-The activity is locked to landscape. When `MPV_ANDROID_LIBS_DIR` is absent the
-build fetches the pinned mpv-android runtime (GPL-2.0-or-later) into
-`build/mpv-android-libs/<abi>/` and packages all four ABIs. The APK contains
-the four `libmpv_jni.so` bridges plus `libmpv.so` and its FFmpeg dependencies.
+The activity is locked to landscape. The `:android-jvm` AAR contains one
+self-contained `libmpv_jni.so` per ABI, with libmpv, FFmpeg, libass,
+libplacebo and Fontconfig linked in statically; consuming APKs need no
+`libmpv.so` or dependency `.so` files.
 
 ## Android native
 
 ```bash
 ./gradlew :examples:player:android-native:assembleDebug
-# optional explicit libmpv/FFmpeg ABI tree:
-MPV_ANDROID_LIBS_DIR=/path/to/android-libs ./gradlew :examples:player:android-native:assembleDebug
 ```
 
 The player module builds `libmain.so` for all four Android ABIs with an
-exported `SDL_main`; the app copies it (and Kotlin/Native's `libc++_shared.so`)
-into the APK. The activity is locked to landscape. The same auto-fetched
-runtime tree supplies `libmpv.so` at link time and in the APK. The activity
-copies `sample.webm` to `filesDir` before SDL starts, and the native entry point
-opens that path.
+exported `SDL_main`; the `:mpv-kmp` klib embeds the static `libmpv.a` for each
+ABI, so libmpv and its dependencies are linked into `libmain.so` itself. The
+app packages `libmain.so` plus SDL/ImGui; it does not depend on the JNI AAR.
+The activity is locked to landscape. The activity copies `sample.webm` to
+`filesDir` before SDL starts, and the native entry point opens that path.
 
 Both Android players hide the status and navigation bars, scale the Dear ImGui
 UI by the display density, and make the Play button seek to the beginning when
 the current file has reached EOF. The JNI bridge and `libmain.so` are linked
-with 16 KiB ELF page alignment, and the fetched mpv-android runtime is already
-16 KiB-aligned.
+with 16 KiB ELF page alignment.
 
 ## Browser (wasmJs)
 

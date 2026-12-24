@@ -1,10 +1,12 @@
 /*
- * Android library packaging the per-ABI libmpv_jni bridge for the four
- * Android ABIs. libmpv itself is not bundled by default (its
- * FFmpeg/libass/libplacebo stack must match the application's licensing and
- * size constraints); point MPV_ANDROID_LIBS_DIR at a directory containing
- * one subdirectory per ABI with libmpv and its runtime .so files.
+ * Android library packaging one self-contained libmpv_jni.so per ABI.
+ *
+ * Each shared library links the merged static libmpv.a built for the matching
+ * androidNative* target (mpv + FFmpeg + libass + libplacebo + fontconfig and
+ * their static dependencies), so no separate libmpv.so or dependency .so
+ * files are packaged or loaded at runtime.
  */
+import cn.enaium.mpv.build.MpvStatic
 import org.gradle.internal.os.OperatingSystem
 
 plugins {
@@ -19,29 +21,6 @@ version = rootProject.version
 // Toolchain discovery
 // ---------------------------------------------------------------------------
 
-fun localSdkDir(): String? {
-    val f = rootProject.file("local.properties")
-    if (!f.isFile) return null
-    return f.readLines()
-        .firstOrNull { it.trimStart().startsWith("sdk.dir=") }
-        ?.substringAfter('=')
-        ?.trim()
-}
-
-fun androidNdkPath(): String? {
-    val home = System.getenv("ANDROID_HOME")
-        ?: System.getenv("ANDROID_SDK_ROOT")
-        ?: localSdkDir()
-        ?: System.getProperty("user.home") + "/Android/Sdk"
-    val ndkDir = File(home, "ndk")
-    if (!ndkDir.isDirectory) return null
-    return ndkDir.listFiles()
-        ?.filter { it.isDirectory && it.name.matches(Regex("\\d+\\.\\d+\\.\\d+.*")) }
-        ?.sortedBy { it.name }
-        ?.lastOrNull()
-        ?.absolutePath
-}
-
 fun resolveCmakeExecutable(): String {
     val exeName = if (OperatingSystem.current().isWindows) "cmake.exe" else "cmake"
     System.getenv("PATH")?.split(File.pathSeparator).orEmpty().forEach { dir ->
@@ -55,41 +34,24 @@ fun resolveCmakeExecutable(): String {
     return exeName
 }
 
-fun hostPrebuiltDir(): String {
-    val os = OperatingSystem.current()
-    val arch = System.getProperty("os.arch").lowercase()
-    return when {
-        os.isMacOsX && arch.contains("aarch64") -> "darwin-arm64"
-        os.isMacOsX -> "darwin-x86_64"
-        os.isLinux && arch.contains("aarch64") -> "linux-aarch64"
-        os.isLinux -> "linux-x86_64"
-        os.isWindows -> "windows-x86_64"
-        else -> error("Unsupported host for android-jvm build: $os/$arch")
-    }
-}
-
-fun resolveNinjaExecutable(ndk: String): String {
-    listOf(
-        "$ndk/prebuilt/${hostPrebuiltDir()}/bin/ninja",
-        "$ndk/build/tools/ninja",
-    ).forEach { candidate ->
-        val f = File(candidate)
-        if (f.isFile && f.canExecute()) return candidate
+fun resolveNinjaExecutable(ndk: File): String {
+    val prebuilt = File(ndk, "toolchains/llvm/prebuilt")
+        .listFiles()
+        ?.filter { it.isDirectory }
+        ?.map { File(it, "bin/ninja") }
+        .orEmpty()
+    (prebuilt + File(ndk, "build/tools/ninja")).forEach { candidate ->
+        if (candidate.isFile && candidate.canExecute()) return candidate.absolutePath
     }
     return "ninja"
 }
 
 val cmakeExecutable: String by lazy { resolveCmakeExecutable() }
-val ndkPath: String? = androidNdkPath()
-val ninjaExecutable: String by lazy { ndkPath?.let { resolveNinjaExecutable(it) } ?: "ninja" }
+val ndkPath: File? = MpvStatic.androidNdkDir(rootProject)
+val ninjaExecutable: String by lazy { ndkPath?.let(::resolveNinjaExecutable) ?: "ninja" }
 
 // All four NDK ABIs (API 24+, matching the androidNative targets of :mpv-kmp).
-val androidAbis = mapOf(
-    "androidNativeArm64" to "arm64-v8a",
-    "androidNativeArm32" to "armeabi-v7a",
-    "androidNativeX64" to "x86_64",
-    "androidNativeX86" to "x86",
-)
+val androidAbis = MpvStatic.androidAbiTargets
 
 // ---------------------------------------------------------------------------
 // Android library
@@ -112,19 +74,11 @@ android {
 }
 
 // ---------------------------------------------------------------------------
-// Native: build libmpv_jni.so for every ABI with the NDK.
+// Native: link the merged static libmpv.a into one libmpv_jni.so per ABI.
 // ---------------------------------------------------------------------------
 
 val jniSourceDir = rootProject.file("jni").absolutePath
 val generatedJniLibs = layout.buildDirectory.dir("generated/jniLibs")
-
-// Optional prebuilt runtime tree: one directory per ABI containing
-// libmpv.so and every dependency it loads.
-val prebuiltLibmpvDir: File? =
-    (System.getenv("MPV_ANDROID_LIBS_DIR")
-        ?: providers.gradleProperty("mpv.android.libs.dir").orNull)
-        ?.let(::File)
-        ?.takeIf { it.isDirectory }
 
 abstract class PrepareJniLibsTask : DefaultTask() {
 
@@ -137,9 +91,8 @@ abstract class PrepareJniLibsTask : DefaultTask() {
     @get:Input
     abstract val cmakeBuildRoot: Property<String>
 
-    @get:Optional
-    @get:InputDirectory
-    abstract val externalLibmpvDir: DirectoryProperty
+    @get:InputFiles
+    abstract val bridgeLibraries: ConfigurableFileCollection
 
     @TaskAction
     fun run() {
@@ -148,34 +101,25 @@ abstract class PrepareJniLibsTask : DefaultTask() {
         abis.get().forEach { (_, abi) ->
             val src = File(root, "$abi/libmpv_jni.so")
             if (!src.isFile) {
-                throw GradleException("Missing JNI bridge for $abi: $src")
+                throw GradleException("Missing self-contained JNI library for $abi: $src")
             }
             val dstDir = File(outputDir.get().asFile, abi)
             dstDir.mkdirs()
             src.copyTo(File(dstDir, "libmpv_jni.so"), overwrite = true)
-            externalLibmpvDir.orNull?.let { directory ->
-                // libmpv depends on FFmpeg/libplacebo/etc; a tree containing
-                // only libmpv.so is not loadable on Android.
-                File(directory.asFile, abi).listFiles()
-                    ?.filter {
-                        it.isFile &&
-                            it.name.endsWith(".so") &&
-                            it.name != "libmpv_jni.so" &&
-                            it.name != "libplayer.so"
-                    }
-                    ?.forEach { it.copyTo(File(dstDir, it.name), overwrite = true) }
-            }
         }
     }
 }
 
-ndkPath?.let { ndk ->
-    val toolchain = "$ndk/build/cmake/android.toolchain.cmake"
-
-    androidAbis.forEach { (_, abi) ->
+val prepareJniLibs = ndkPath?.let { ndk ->
+    val toolchain = File(ndk, "build/cmake/android.toolchain.cmake").absolutePath
+    androidAbis.forEach { (targetName, abi) ->
         val buildDir = layout.buildDirectory.dir("cmake-jni/$abi")
+        val staticArchive = MpvStatic.archiveFile(rootProject, targetName)
+        val buildable = MpvStatic.isBuildable(rootProject, targetName)
 
         val configureTask = tasks.register<Exec>("configureJniLib_$abi") {
+            onlyIf { buildable }
+            if (buildable) dependsOn(rootProject.tasks.named(MpvStatic.taskName(targetName)))
             doFirst {
                 buildDir.get().asFile.mkdirs()
             }
@@ -192,6 +136,7 @@ ndkPath?.let { ndk ->
                 "-DANDROID_STL=c++_static",
                 "-DANDROID_JNI=ON",
                 "-DMPV_SOURCE_DIR=${rootProject.file("mpv").absolutePath}",
+                "-DMPV_STATIC_LIBRARY=${staticArchive.absolutePath}",
                 "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=${buildDir.get().asFile.absolutePath}",
                 "-UJNI_INCLUDE_DIR",
                 "-UJNI_INCLUDE_DIR_PLATFORM",
@@ -199,35 +144,38 @@ ndkPath?.let { ndk ->
         }
 
         tasks.register<Exec>("buildJniLib_$abi") {
+            onlyIf { buildable }
             dependsOn(configureTask)
             workingDir = buildDir.get().asFile
             commandLine(cmakeExecutable, "--build", ".", "--config", "Release")
             inputs.files(
                 rootProject.file("jni/CMakeLists.txt"),
                 rootProject.file("jni/mpv_jni.cpp"),
+                staticArchive,
             )
             inputs.dir(rootProject.file("mpv/include"))
             outputs.file(buildDir.map { it.file("libmpv_jni.so") })
         }
     }
-}
 
-val prepareJniLibs = tasks.register<PrepareJniLibsTask>("prepareJniLibs") {
-    outputDir.set(generatedJniLibs)
-    abis.set(androidAbis)
-    cmakeBuildRoot.set(layout.buildDirectory.dir("cmake-jni").map { it.asFile.absolutePath })
-    externalLibmpvDir.set(prebuiltLibmpvDir)
-}
-
-prepareJniLibs.configure {
-    androidAbis.values.forEach { abi ->
-        dependsOn("buildJniLib_$abi")
+    tasks.register<PrepareJniLibsTask>("prepareJniLibs") {
+        outputDir.set(generatedJniLibs)
+        abis.set(androidAbis)
+        cmakeBuildRoot.set(layout.buildDirectory.dir("cmake-jni").map { it.asFile.absolutePath })
+        androidAbis.values.forEach { abi ->
+            bridgeLibraries.from(
+                layout.buildDirectory.file("cmake-jni/$abi/libmpv_jni.so"),
+            )
+            dependsOn("buildJniLib_$abi")
+        }
     }
 }
 
-androidComponents {
-    onVariants { variant ->
-        variant.sources.jniLibs?.addGeneratedSourceDirectory(prepareJniLibs) { it.outputDir }
+if (prepareJniLibs != null) {
+    androidComponents {
+        onVariants { variant ->
+            variant.sources.jniLibs?.addGeneratedSourceDirectory(prepareJniLibs) { it.outputDir }
+        }
     }
 }
 
@@ -246,8 +194,9 @@ mavenPublishing {
     pom {
         name.set("mpv-kmp-android-jvm")
         description.set(
-            "Android AAR with the per-ABI libmpv_jni bridge used by mpv-kmp's Android target. " +
-                "Set MPV_ANDROID_LIBS_DIR to package libmpv and its runtime .so files per ABI.",
+            "Android AAR with one self-contained libmpv_jni.so per ABI (arm64-v8a, " +
+                "armeabi-v7a, x86_64, x86). libmpv, FFmpeg, libass, libplacebo, fontconfig " +
+                "and their dependencies are linked statically into each JNI library.",
         )
         url.set("https://github.com/Enaium/mpv-kmp")
         inceptionYear.set("2026")

@@ -63,8 +63,7 @@ class MPVJvmTest {
             player.initialize()
             assertEquals(MPVState.INITIALIZED, player.state)
             assertTrue(player.clientName.isNotEmpty())
-            // The runtime libmpv may predate the pinned 0.42 headers; any
-            // 2.x client API is ABI-compatible with this binding.
+            // The embedded static libmpv is built from the pinned 0.42 source.
             assertTrue(MPV.clientApiVersion() >= (2 shl 16))
             assertTrue(MPV.errorString(MPVError.PROPERTY_NOT_FOUND).isNotEmpty())
 

@@ -1,15 +1,17 @@
 package = mpv
 headers = mpv/client.h mpv/render.h mpv/render_gl.h mpv/stream_cb.h
 
-# libmpv is a dynamic dependency. The headers are always the pinned ones from
-# the mpv submodule; the shared library is resolved when the application is
-# linked, so klibs can be built on any host even without libmpv installed.
+# The headers are the pinned ones from the mpv submodule. The static libmpv.a
+# built by native/build_mpv.py already contains mpv, FFmpeg, libass,
+# libplacebo and their non-system static dependencies, and is embedded in the
+# cinterop klib with -staticLibrary. Only platform/system libraries belong in
+# linkerOpts.
 #
 # The client API is stable across mpv versions (MPV_CLIENT_API_VERSION 2.6 in
-# 0.42.0), so a system libmpv 2.x can be used at runtime.
-linkerOpts.osx = -lmpv
-linkerOpts.ios = -lmpv
-linkerOpts.tvos = -lmpv
-linkerOpts.linux = -lmpv -lm -ldl -lpthread
-linkerOpts.mingw = -lmpv
-linkerOpts.android = -lmpv -landroid -llog -ldl -lm
+# 0.42.0).
+linkerOpts.osx = -framework CoreFoundation -framework CoreAudio -framework AudioUnit -framework AudioToolbox -framework ApplicationServices -framework CoreText -liconv -lm -lc++ -lpthread -ldl
+# The matching libstdc++/libgcc archives (plus shcore/pathcch import
+# libraries for MinGW) are embedded in the klib by build.gradle.kts.
+linkerOpts.linux = -lm -ldl -lpthread -lrt
+linkerOpts.mingw = -lm -lws2_32 -lbcrypt -lsecur32 -lncrypt -lcrypt32 -lole32 -loleaut32 -luuid -lstrmiids -lavrt -lwinmm -lntdll -luser32 -lgdi32 -ldwmapi -luxtheme -lversion -limm32 -lshell32 -lshlwapi -ldwrite -lksuser
+linkerOpts.android = -lm -llog -landroid -lOpenSLES -ldl

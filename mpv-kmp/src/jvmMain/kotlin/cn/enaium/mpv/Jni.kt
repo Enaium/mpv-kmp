@@ -66,6 +66,7 @@ internal object Jni {
     external fun nativeClientName(handle: Long): String?
     external fun nativeErrorString(code: Int): String?
     external fun nativeClientApiVersion(): Long
+    external fun nativeRenderApiAvailable(): Boolean
     external fun nativeWakeup(handle: Long)
 
     external fun nativeCreateRenderContext(

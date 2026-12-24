@@ -30,11 +30,7 @@ class MainActivity : SDLActivity() {
     override fun main() {
         try {
             val sample = File(cacheDir, "sample.webm")
-            if (!sample.isFile) {
-                assets.open("sample.webm").use { input ->
-                    sample.outputStream().use { output -> input.copyTo(output) }
-                }
-            }
+            copySample(sample)
             PlayerApp(
                 initialPath = sample.absolutePath,
                 uiScaleProvider = { resources.displayMetrics.density },
@@ -43,6 +39,22 @@ class MainActivity : SDLActivity() {
             Log.e(TAG, "mpv-kmp player failed", t)
         } finally {
             SDL.quit()
+        }
+    }
+
+    private fun copySample(sample: File) {
+        val partial = File(sample.parentFile, "${sample.name}.part")
+        try {
+            assets.open("sample.webm").use { input ->
+                partial.outputStream().use { output -> input.copyTo(output) }
+            }
+            if (!partial.renameTo(sample)) {
+                partial.copyTo(sample, overwrite = true)
+                partial.delete()
+            }
+        } catch (t: Throwable) {
+            partial.delete()
+            throw t
         }
     }
 

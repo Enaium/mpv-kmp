@@ -5,6 +5,7 @@
  * The module name encodes the classifier (jni-jvm-darwin-aarch64), so this
  * file is identical across the five per-host modules.
  */
+import cn.enaium.mpv.build.MpvStatic
 import org.gradle.internal.os.OperatingSystem
 
 plugins {
@@ -18,6 +19,8 @@ version = rootProject.version
 val classifier = project.name.removePrefix("jni-jvm-")
 val jniOs = classifier.substringBefore('-')
 val jniArch = classifier.substringAfter('-')
+val staticTarget = MpvStatic.classifierTargets.getValue(classifier)
+val staticArchive = MpvStatic.archiveFile(rootProject, staticTarget)
 
 java {
     sourceCompatibility = JavaVersion.VERSION_21
@@ -41,21 +44,50 @@ val cmakeExecutable: String by lazy { resolveCmakeExecutable() }
 
 val hostOs = OperatingSystem.current()
 val hostArch = System.getProperty("os.arch").lowercase()
+val windowsHost = hostOs.isWindows
 
-// Each artifact is built on its matching runner. macOS cross-builds both
-// slices with Xcode; the JNI bridge has no libmpv link dependency, so no
-// target libmpv is needed at build time.
-val canBuildHere = when (jniOs) {
-    "darwin" -> hostOs.isMacOsX
-    "linux" -> hostOs.isLinux && when (jniArch) {
-        "x86_64" -> !hostArch.contains("aarch64") && !hostArch.contains("arm64")
-        "aarch64" -> hostArch.contains("aarch64") || hostArch.contains("arm64")
-        else -> false
-    }
+fun hasExecutable(name: String): Boolean =
+    System.getenv("PATH")?.split(File.pathSeparator).orEmpty()
+        .map { File(it, name) }
+        .any { it.isFile && it.canExecute() }
 
-    "windows" -> hostOs.isWindows && jniArch == "x86_64"
-    else -> false
-}
+fun resolveTool(name: String): String =
+    System.getenv("PATH")?.split(File.pathSeparator).orEmpty()
+        .map { File(it, name) }
+        .firstOrNull { it.isFile && it.canExecute() }
+        ?.absolutePath
+        ?: name
+
+val msysRoot = System.getenv("MSYS2_ROOT")?.takeIf { it.isNotBlank() } ?: "C:/msys64"
+fun windowsTool(name: String): String = listOf(
+    File("C:/mingw64/bin/$name.exe"),
+    File(msysRoot, "mingw64/bin/$name.exe"),
+).firstOrNull { it.isFile }
+    ?.absolutePath
+    ?.replace('\\', '/')
+    ?: resolveTool(name)
+
+val msysGcc = windowsTool("gcc")
+val msysGxx = windowsTool("g++")
+val msysAr = windowsTool("ar")
+val msysRanlib = windowsTool("ranlib")
+val msysMake = listOf(
+    File("C:/mingw64/bin/make.exe"),
+    File(msysRoot, "mingw64/bin/mingw32-make.exe"),
+).firstOrNull { it.isFile }?.absolutePath?.replace('\\', '/') ?: "make"
+val msysPath = listOf(
+    File("C:/mingw64/bin").absolutePath,
+    File(msysRoot, "mingw64/bin").absolutePath,
+    File(msysRoot, "usr/bin").absolutePath,
+    System.getenv("PATH").orEmpty(),
+).joinToString(File.pathSeparator)
+
+// The Windows JNI artifact links the merged static libmpv.a built for
+// mingwX64. It can be produced natively with MSYS2 MinGW or cross-built on
+// Linux with the x86_64-w64-mingw32 toolchain.
+val canBuildHere = jniArch == "x86_64" &&
+    MpvStatic.isBuildable(rootProject, staticTarget) &&
+    (windowsHost || (hostOs.isLinux && hasExecutable("x86_64-w64-mingw32-g++")))
 
 val libFile = when (jniOs) {
     "windows" -> "mpv_jni.dll"
@@ -71,6 +103,7 @@ val configureJniLibrary by tasks.registering(Exec::class) {
     group = "build"
     description = "cmake-configures libmpv_jni for $classifier."
     onlyIf { canBuildHere }
+    if (canBuildHere) dependsOn(rootProject.tasks.named(MpvStatic.taskName(staticTarget)))
     val outDir = nativeOutputDir.get().asFile
     val buildDir = cmakeBuildDir.get().asFile
     doFirst {
@@ -78,20 +111,32 @@ val configureJniLibrary by tasks.registering(Exec::class) {
         buildDir.mkdirs()
     }
     workingDir = buildDir
+    if (windowsHost) environment("PATH", msysPath)
     val javaHome = System.getProperty("java.home") ?: System.getenv("JAVA_HOME") ?: ""
-    val jniPlatform = when (jniOs) {
-        "darwin" -> "darwin"
-        "windows" -> "win32"
-        else -> "linux"
+    val platformInclude = if (windowsHost) {
+        "$javaHome/include/win32"
+    } else {
+        // Cross-compiling from Linux: the host JDK has no win32/jni_md.h.
+        rootProject.file("jni/include/win32").absolutePath
     }
-    val archFlags = when {
-        jniOs == "darwin" && jniArch == "aarch64" ->
-            listOf("-DCMAKE_OSX_ARCHITECTURES=arm64", "-DCMAKE_SYSTEM_PROCESSOR=arm64")
-
-        jniOs == "darwin" ->
-            listOf("-DCMAKE_OSX_ARCHITECTURES=x86_64", "-DCMAKE_SYSTEM_PROCESSOR=x86_64")
-
-        else -> emptyList()
+    val toolchainFlags = if (windowsHost) {
+        listOf(
+            "-G", "MinGW Makefiles",
+            "-DCMAKE_C_COMPILER=$msysGcc",
+            "-DCMAKE_CXX_COMPILER=$msysGxx",
+            "-DCMAKE_AR=$msysAr",
+            "-DCMAKE_RANLIB=$msysRanlib",
+            "-DCMAKE_MAKE_PROGRAM=$msysMake",
+        )
+    } else {
+        listOf(
+            "-DCMAKE_SYSTEM_NAME=Windows",
+            "-DCMAKE_SYSTEM_PROCESSOR=x86_64",
+            "-DCMAKE_C_COMPILER=${resolveTool("x86_64-w64-mingw32-gcc")}",
+            "-DCMAKE_CXX_COMPILER=${resolveTool("x86_64-w64-mingw32-g++")}",
+            "-DCMAKE_AR=${resolveTool("x86_64-w64-mingw32-ar")}",
+            "-DCMAKE_RANLIB=${resolveTool("x86_64-w64-mingw32-ranlib")}",
+        )
     }
     commandLine(
         listOf(
@@ -99,22 +144,12 @@ val configureJniLibrary by tasks.registering(Exec::class) {
             rootProject.file("jni").absolutePath,
             "-DCMAKE_BUILD_TYPE=Release",
             "-DMPV_SOURCE_DIR=${rootProject.file("mpv").absolutePath}",
+            "-DMPV_STATIC_LIBRARY=${staticArchive.absolutePath}",
             "-DJNI_INCLUDE_DIR=$javaHome/include",
-            "-DJNI_INCLUDE_DIR_PLATFORM=$javaHome/include/$jniPlatform",
+            "-DJNI_INCLUDE_DIR_PLATFORM=$platformInclude",
             "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=${outDir.absolutePath}",
-        ) + archFlags +
-            if (jniOs == "darwin") {
-                listOf("-DCMAKE_OSX_DEPLOYMENT_TARGET=12.0")
-            } else if (jniOs == "windows") {
-                // Visual Studio is a multi-config generator; DLLs land in
-                // Release/ unless the RUNTIME output directory is set.
-                listOf(
-                    "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=${outDir.absolutePath}",
-                    "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=${outDir.absolutePath}",
-                )
-            } else {
-                emptyList()
-            },
+            "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=${outDir.absolutePath}",
+        ) + toolchainFlags,
     )
 }
 
@@ -124,10 +159,12 @@ val buildJniLibrary by tasks.registering(Exec::class) {
     onlyIf { canBuildHere }
     dependsOn(configureJniLibrary)
     workingDir = cmakeBuildDir.get().asFile
+    if (windowsHost) environment("PATH", msysPath)
     commandLine(cmakeExecutable, "--build", ".", "--config", "Release")
     inputs.file(rootProject.file("jni/CMakeLists.txt"))
     inputs.file(rootProject.file("jni/mpv_jni.cpp"))
     inputs.dir(rootProject.file("mpv/include"))
+    inputs.file(staticArchive)
     outputs.file(nativeOutputDir.map { it.file(libFile) })
 }
 
@@ -150,8 +187,9 @@ mavenPublishing {
     pom {
         name.set("mpv-kmp-jni-jvm-$classifier")
         description.set(
-            "Prebuilt JNI bridge (libmpv_jni) for mpv-kmp on $jniOs/$jniArch. " +
-                "Loaded automatically by NativeLoader; libmpv is resolved at runtime.",
+            "Self-contained JNI shared library for mpv-kmp on $jniOs/$jniArch: " +
+                "libmpv, FFmpeg, libass, libplacebo and their dependencies are linked " +
+                "statically into libmpv_jni. Loaded automatically by NativeLoader.",
         )
         url.set("https://github.com/Enaium/mpv-kmp")
         inceptionYear.set("2026")

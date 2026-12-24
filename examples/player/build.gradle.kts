@@ -26,30 +26,6 @@ fun konanAndroidLibDir(abi: String): String? {
     return "$toolchain/sysroot/usr/lib/$triple/26"
 }
 
-val hostOsName = System.getProperty("os.name").orEmpty().lowercase()
-val defaultMpvLibraryDir: String? = when {
-    hostOsName.contains("mac") -> listOf("/opt/homebrew/lib", "/usr/local/lib")
-        .firstOrNull { File(it, "libmpv.dylib").isFile }
-
-    hostOsName.contains("linux") -> listOf(
-        "/usr/lib/x86_64-linux-gnu",
-        "/usr/lib/aarch64-linux-gnu",
-        "/usr/lib64",
-        "/usr/lib",
-    ).firstOrNull { File(it, "libmpv.so").isFile }
-
-    else -> null
-}
-
-val mpvLibraryDir: String? = providers.gradleProperty("mpv.library.dir").orNull
-    ?: providers.environmentVariable("MPV_LIBRARY_DIR").orNull
-    ?: defaultMpvLibraryDir
-val mpvAndroidLibsOverride: String? = providers.environmentVariable("MPV_ANDROID_LIBS_DIR").orNull
-    ?: providers.gradleProperty("mpv.android.libs.dir").orNull
-val mpvAndroidLibsRoot: File = mpvAndroidLibsOverride?.let(::File)
-    ?: rootProject.layout.buildDirectory.dir("mpv-android-libs").get().asFile
-val usesFetchedMpvAndroidLibs = mpvAndroidLibsOverride == null
-
 /**
  * Complete player demo: SDL3 + Dear ImGui controls on JVM/native/Android
  * (with libmpv's software renderer feeding an SDL texture), and the
@@ -88,7 +64,6 @@ kotlin {
     androidNativeArm64 {
         binaries.sharedLib("main") {
             konanAndroidLibDir("arm64-v8a")?.let { linkerOpts("-L$it") }
-            linkerOpts("-L${mpvAndroidLibsRoot.resolve("arm64-v8a")}")
             linkerOpts("-Wl,-z,max-page-size=16384", "-Wl,-z,common-page-size=16384")
             linkerOpts("-Wl,--allow-multiple-definition")
         }
@@ -96,7 +71,6 @@ kotlin {
     androidNativeArm32 {
         binaries.sharedLib("main") {
             konanAndroidLibDir("armeabi-v7a")?.let { linkerOpts("-L$it") }
-            linkerOpts("-L${mpvAndroidLibsRoot.resolve("armeabi-v7a")}")
             linkerOpts("-Wl,-z,max-page-size=16384", "-Wl,-z,common-page-size=16384")
             linkerOpts("-Wl,--allow-multiple-definition")
         }
@@ -104,7 +78,6 @@ kotlin {
     androidNativeX64 {
         binaries.sharedLib("main") {
             konanAndroidLibDir("x86_64")?.let { linkerOpts("-L$it") }
-            linkerOpts("-L${mpvAndroidLibsRoot.resolve("x86_64")}")
             linkerOpts("-Wl,-z,max-page-size=16384", "-Wl,-z,common-page-size=16384")
             linkerOpts("-Wl,--allow-multiple-definition")
         }
@@ -112,7 +85,6 @@ kotlin {
     androidNativeX86 {
         binaries.sharedLib("main") {
             konanAndroidLibDir("x86")?.let { linkerOpts("-L$it") }
-            linkerOpts("-L${mpvAndroidLibsRoot.resolve("x86")}")
             linkerOpts("-Wl,-z,max-page-size=16384", "-Wl,-z,common-page-size=16384")
             linkerOpts("-Wl,--allow-multiple-definition")
         }
@@ -123,19 +95,12 @@ kotlin {
         browser()
     }
 
-    // Native executables need libmpv at link time. The host prefix is
-    // auto-detected (Homebrew on macOS, multiarch paths on Linux) so
-    // `linkDebugExecutableMacosArm64` works without extra properties.
+    // mpv is linked statically from the archive embedded in :mpv-kmp's klib;
+    // no runtime directory or rpath is needed.
     targets.withType<KotlinNativeTarget>().configureEach {
         compilations.getByName("main").cinterops.create("sdlscale") {
             defFile(project.file("src/nativeInterop/cinterop/sdlscale.def"))
             includeDirs(project.file("src/nativeInterop/cinterop"))
-        }
-        if (!name.startsWith("androidNative") && mpvLibraryDir != null) {
-            binaries.configureEach { linkerOpts("-L$mpvLibraryDir") }
-            if (name.startsWith("macos") || name.startsWith("linux")) {
-                binaries.configureEach { linkerOpts("-Wl,-rpath,$mpvLibraryDir") }
-            }
         }
     }
 
@@ -194,14 +159,6 @@ kotlin {
             }
         }
     }
-}
-
-// The default Android libmpv tree is populated by the root fetch task.
-// Link tasks must wait for it; an explicit MPV_ANDROID_LIBS_DIR needs no task.
-if (usesFetchedMpvAndroidLibs) {
-    val fetchAndroidMpvLibs = rootProject.tasks.named("fetchAndroidMpvLibs")
-    tasks.matching { it.name.startsWith("link") && it.name.contains("AndroidNative") }
-        .configureEach { dependsOn(fetchAndroidMpvLibs) }
 }
 
 // SDL3 on macOS (via LWJGL) must run on the first thread.

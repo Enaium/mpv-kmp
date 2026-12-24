@@ -333,7 +333,7 @@ class PlayerApp(
         ) {
             seekTarget = seekValue[0]
             seekDragging = true
-            player.command("seek", seekTarget.toString(), "absolute")
+            seek(seekTarget.toString(), "absolute")
         }
         if (!ImGui.isItemActive()) {
             seekDragging = false
@@ -350,10 +350,10 @@ class PlayerApp(
                 togglePlayback(paused)
             }
             if (ImGui.isKeyPressed(ImGuiKey.LEFT_ARROW)) {
-                player.command("seek", "-5", "relative")
+                seek("-5", "relative")
             }
             if (ImGui.isKeyPressed(ImGuiKey.RIGHT_ARROW)) {
-                player.command("seek", "5", "relative")
+                seek("5", "relative")
             }
             if (ImGui.isKeyPressed(ImGuiKey.UP_ARROW)) {
                 player.setPropertyDouble(MPVProperty.VOLUME, (volume + 5.0).coerceAtMost(100.0))
@@ -372,11 +372,19 @@ class PlayerApp(
         val ended = propertyBoolean(MPVProperty.EOF_REACHED) == true ||
             (duration > 0.0 && position >= duration - 0.05)
         if (ended) {
-            player.command("seek", "0", "absolute")
+            seek("0", "absolute")
             seekTarget = 0f
             player.setPropertyFlag(MPVProperty.PAUSE, false)
         } else {
             player.setPropertyFlag(MPVProperty.PAUSE, !paused)
+        }
+    }
+
+    private fun seek(target: String, mode: String) {
+        try {
+            player.command("seek", target, mode)
+        } catch (e: Exception) {
+            lastError = "seek: ${e.message}"
         }
     }
 

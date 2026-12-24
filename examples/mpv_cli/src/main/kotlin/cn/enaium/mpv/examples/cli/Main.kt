@@ -23,7 +23,9 @@ import cn.enaium.mpv.MPVEvent
 import cn.enaium.mpv.MPVProperty
 import cn.enaium.mpv.booleanOrNull
 import cn.enaium.mpv.numberOrNull
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlin.system.exitProcess
@@ -34,8 +36,8 @@ import kotlin.system.exitProcess
  *   ./gradlew :examples:mpv_cli:run --args="video.mp4"
  *   ./gradlew :examples:mpv_cli:run --args="--audio-only https://example.com/stream"
  *
- * The JVM backend resolves libmpv at runtime (`brew install mpv`,
- * `apt install libmpv2`, or `MPV_KMP_LIBRARY=/path/to/libmpv.so`).
+ * The JVM backend loads the self-contained JNI library from its matching
+ * artifact; libmpv and its dependencies are linked in statically.
  */
 fun main(args: Array<String>): Unit = runBlocking {
     val audioOnly = args.firstOrNull() == "--audio-only"
@@ -48,12 +50,10 @@ fun main(args: Array<String>): Unit = runBlocking {
     MPV.create {
         setOption("config", "no")
         setOption("terminal", "no")
-        if (audioOnly) {
-            setOption("vo", "null")
-        } else {
-            setOption("vo", "gpu-next")
-            setOption("hwdec", "auto-safe")
-        }
+        // The static build does not include GPU video outputs; this CLI is a
+        // playback/event probe. The SDL player example uses vo=libmpv with the
+        // software render context.
+        setOption("vo", "null")
     }.use { player ->
         println("libmpv ${MPV.clientApiVersion()} via ${MPV.platform}, client '${player.clientName}'")
         player.initialize()
@@ -62,8 +62,8 @@ fun main(args: Array<String>): Unit = runBlocking {
         // SharedFlow has no replay: subscribe before observing/loading or the
         // first FileLoaded/EndFile events are lost.
         val events = kotlinx.coroutines.channels.Channel<MPVEvent>(kotlinx.coroutines.channels.Channel.UNLIMITED)
-        val collector = launch(Dispatchers.Default) {
-            player.events.collect { events.send(it) }
+        val collector = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+            player.events.collect { events.trySend(it) }
         }
         var lastTick = -1.0
         try {
@@ -114,7 +114,7 @@ fun main(args: Array<String>): Unit = runBlocking {
                 }
             }
         } finally {
-            collector.cancel()
+            collector.cancelAndJoin()
             events.close()
         }
     }

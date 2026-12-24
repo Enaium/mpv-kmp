@@ -25,6 +25,7 @@ package cn.enaium.mpv
 import cnames.structs.mpv_handle
 import cnames.structs.mpv_render_context
 import kotlinx.cinterop.*
+import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,9 +34,26 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import mpv.*
 import platform.posix.LC_NUMERIC
 import platform.posix.setlocale
+
+/** Serializes native render operations and teardown on Kotlin/Native. */
+private class NativeLock {
+    private val locked = AtomicBoolean(false)
+
+    fun <T> withLock(block: () -> T): T {
+        while (!locked.compareAndSet(false, true)) {
+            // The critical sections are short native render calls.
+        }
+        try {
+            return block()
+        } finally {
+            locked.store(false)
+        }
+    }
+}
 
 @OptIn(ExperimentalForeignApi::class)
 private class NativeMPVClient(
@@ -45,6 +63,10 @@ private class NativeMPVClient(
     private var handle: CPointer<mpv_handle>? = handle
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var pump: Job? = null
+    private val pumpDelivery = AtomicBoolean(false)
+    private val destroyed = AtomicBoolean(false)
+    private val pumpLock = NativeLock()
+    private val renderContextLock = NativeLock()
     private val renderContexts = AtomicReference<List<NativeMPVRenderContext>>(emptyList())
 
     private fun requireHandle(): CPointer<mpv_handle> =
@@ -185,6 +207,19 @@ private class NativeMPVClient(
         }
     }
 
+    override fun getPropertyAsync(replyUserdata: Long, name: String, format: MPVFormat) {
+        requireOpen()
+        checkMpvError(
+            mpv_get_property_async(
+                requireHandle(),
+                replyUserdata.toULong(),
+                name,
+                format.id.toUInt(),
+            ),
+            "getPropertyAsync($name)",
+        )
+    }
+
     override fun observeProperty(name: String, replyUserdata: Long, format: MPVFormat): Long {
         requireOpen()
         checkMpvError(
@@ -215,7 +250,6 @@ private class NativeMPVClient(
         height: Int,
         format: MPVVideoFormat,
     ): MPVRenderContext {
-        requireInitialized()
         require(width > 0 && height > 0) { "Render target must have a positive size" }
         require(
             width <= Int.MAX_VALUE / 4 &&
@@ -224,10 +258,13 @@ private class NativeMPVClient(
         ) {
             "Render target is too large: ${width}x$height"
         }
-        val context = NativeMPVRenderContext(requireHandle(), width, height, format)
-        context.onClose = { untrackRenderContext(context) }
-        trackRenderContext(context)
-        return context
+        return renderContextLock.withLock {
+            requireInitialized()
+            val context = NativeMPVRenderContext(requireHandle(), width, height, format)
+            context.onClose = { untrackRenderContext(context) }
+            trackRenderContext(context)
+            context
+        }
     }
 
     override fun stopEventPumpAndDestroy() {
@@ -235,22 +272,33 @@ private class NativeMPVClient(
         // then destroy the handle only after the pump has completed:
         // mpv_wait_event must never run against a destroyed client.
         handle?.let { mpv_wakeup(it) }
-        val job = pump
-        pump = null
-        scope.cancel()
+        val job = pumpLock.withLock { pump }
         if (job == null || job.isCompleted) {
+            pumpLock.withLock { pump = null }
             destroyResources()
-        } else {
-            // invokeOnCompletion also runs when close() is called from an
-            // event collector running inline on the pump, where joining the
-            // pump would deadlock.
-            job.invokeOnCompletion { destroyResources() }
+            return
         }
+        scope.cancel()
+        if (pumpDelivery.load()) {
+            // close() was invoked inline from an event collector running on the
+            // pump itself; joining here would deadlock. The completion handler
+            // destroys only after the pump coroutine has actually exited.
+            job.invokeOnCompletion {
+                pumpLock.withLock { pump = null }
+                destroyResources()
+            }
+            return
+        }
+        runBlocking { job.join() }
+        pumpLock.withLock { pump = null }
+        destroyResources()
     }
 
     private fun destroyResources() {
+        if (!destroyed.compareAndSet(false, true)) return
         // Render contexts must be released before mpv_terminate_destroy.
-        drainRenderContexts().forEach { runCatching { it.close() } }
+        val contexts = renderContextLock.withLock { drainRenderContexts() }
+        contexts.forEach { runCatching { it.close() } }
         emit(MPVEvent.Shutdown)
         val nativeHandle = handle
         handle = null
@@ -282,17 +330,24 @@ private class NativeMPVClient(
     }
 
     private fun startEventPump() {
-        if (pump != null) return
-        pump = scope.launch {
-            while (isActive) {
-                val event = try {
-                    waitEvent()
-                } catch (t: Throwable) {
-                    break
+        pumpLock.withLock {
+            if (pump != null || state != MPVState.INITIALIZED) return@withLock
+            pump = scope.launch {
+                while (isActive) {
+                    val event = try {
+                        waitEvent()
+                    } catch (t: Throwable) {
+                        break
+                    }
+                    if (event == null) continue
+                    pumpDelivery.store(true)
+                    try {
+                        emit(event)
+                    } finally {
+                        pumpDelivery.store(false)
+                    }
+                    if (event is MPVEvent.Shutdown) break
                 }
-                if (event == null) continue
-                emit(event)
-                if (event is MPVEvent.Shutdown) break
             }
         }
     }
@@ -577,18 +632,19 @@ private class NativeMPVRenderContext(
 
     private val byteCount = width * height * 4
     private val buffer = nativeHeap.allocArray<ByteVar>(byteCount)
+    private val lock = NativeLock()
 
     /** Called exactly once when the native context is released. */
     internal var onClose: (() -> Unit)? = null
 
-    override fun update(): Boolean {
-        val ctx = context ?: return false
-        return (mpv_render_context_update(ctx).toInt() and MPV_RENDER_UPDATE_FRAME) != 0
+    override fun update(): Boolean = lock.withLock {
+        val ctx = context ?: return@withLock false
+        (mpv_render_context_update(ctx).toInt() and MPV_RENDER_UPDATE_FRAME) != 0
     }
 
-    override fun render(): MPVVideoFrame? {
-        val ctx = context ?: return null
-        return memScoped {
+    override fun render(): MPVVideoFrame? = lock.withLock {
+        val ctx = context ?: return@withLock null
+        memScoped {
             val size = allocArray<IntVar>(2)
             size[0] = width
             size[1] = height
@@ -624,18 +680,23 @@ private class NativeMPVRenderContext(
     }
 
     override fun reportSwap() {
-        context?.let { mpv_render_context_report_swap(it) }
+        lock.withLock {
+            context?.let { mpv_render_context_report_swap(it) }
+        }
     }
 
     override fun close() {
-        val ctx = context ?: return
-        context = null
-        try {
-            mpv_render_context_free(ctx)
-            nativeHeap.free(buffer)
-        } finally {
-            onClose?.invoke()
+        lock.withLock {
+            val ctx = context ?: return@withLock
+            context = null
+            val callback = onClose
             onClose = null
+            try {
+                mpv_render_context_free(ctx)
+                nativeHeap.free(buffer)
+            } finally {
+                callback?.invoke()
+            }
         }
     }
 

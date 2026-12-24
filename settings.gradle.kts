@@ -55,9 +55,9 @@ include(":examples:player")
 include(":examples:player:android")
 include(":examples:player:android-native")
 
-// Per-OS/arch JNI artifacts that bundle the prebuilt libmpv_jni shared
+// Per-OS/arch JNI artifacts that ship one self-contained libmpv_jni shared
 // library as a classpath resource. NativeLoader extracts the matching one at
-// runtime.
+// runtime; libmpv and its dependencies are linked in statically.
 listOf(
     "linux-x86_64",
     "linux-aarch64",
@@ -70,7 +70,6 @@ listOf(
     project(name).projectDir = file("jni/jvm/$classifier")
 }
 
-// Android library packaging the per-ABI libmpv_jni.so plus the runtime
-// permissions/resources Android apps need.
+// Android library packaging one self-contained libmpv_jni.so per ABI.
 include(":android-jvm")
 project(":android-jvm").projectDir = file("jni/android-jvm")
