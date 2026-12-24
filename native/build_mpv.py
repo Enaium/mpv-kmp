@@ -725,6 +725,7 @@ def meson_setup_and_build(
     options: Sequence[str],
     *,
     extra_env: dict[str, str] | None = None,
+    stage_install: bool = False,
 ) -> None:
     build_dir = ctx.build_root / name
     marker = build_dir / ".mpv-kmp-installed"
@@ -752,11 +753,23 @@ def meson_setup_and_build(
         env=extra_env,
         name=f"{name}-build",
     )
+    install_env = dict(extra_env or {})
+    stage = None
+    if stage_install:
+        stage = build_dir / "stage"
+        if stage.exists():
+            shutil.rmtree(stage)
+        install_env["DESTDIR"] = str(stage)
     ctx.run(
         [meson_executable(), "install", "-C", str(build_dir), "--no-rebuild"],
-        env=extra_env,
+        env=install_env or None,
         name=f"{name}-install",
     )
+    if stage is not None:
+        staged_prefix = stage / ctx.prefix.relative_to(ctx.prefix.anchor)
+        if not staged_prefix.is_dir():
+            die(f"{name} install did not produce {staged_prefix}")
+        shutil.copytree(staged_prefix, ctx.prefix, dirs_exist_ok=True)
     marker.write_text("ok\n")
 
 
@@ -771,8 +784,15 @@ def run_make_install(ctx: BuildContext, name: str, build_dir: Path, *, env: dict
 # ---------------------------------------------------------------------------
 
 
-def build_meson_dep(ctx: BuildContext, name: str, source: Path, options: Sequence[str]) -> None:
-    meson_setup_and_build(ctx, name, source, options)
+def build_meson_dep(
+    ctx: BuildContext,
+    name: str,
+    source: Path,
+    options: Sequence[str],
+    *,
+    stage_install: bool = False,
+) -> None:
+    meson_setup_and_build(ctx, name, source, options, stage_install=stage_install)
 
 
 def build_expat(ctx: BuildContext, source: Path) -> None:
@@ -827,7 +847,10 @@ def build_fontconfig(ctx: BuildContext, source: Path) -> None:
             "-Dtemplate-dir=/usr/share/fontconfig/conf.avail",
             "-Dcache-dir=/var/cache/fontconfig",
         ]
-    build_meson_dep(ctx, "fontconfig", source, options)
+    build_meson_dep(
+        ctx, "fontconfig", source, options,
+        stage_install=ctx.target.system == "linux",
+    )
 
 
 def build_alsa(ctx: BuildContext, source: Path) -> None:
