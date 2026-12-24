@@ -866,7 +866,6 @@ def build_alsa(ctx: BuildContext, source: Path) -> None:
         f"--prefix={ctx.prefix}",
         "--enable-static",
         "--disable-shared",
-        "--with-pic",
         "--disable-ucm",
         "--disable-topology",
         "--disable-python",
@@ -888,6 +887,9 @@ def build_alsa(ctx: BuildContext, source: Path) -> None:
         })
         if tools.get("triple"):
             args += [f"--host={tools['triple']}"]
+    # ALSA rejects --with-pic for static-only builds, but the archive is linked
+    # into the JNI shared library, so compile its objects as PIC explicitly.
+    env["CFLAGS"] = (env.get("CFLAGS", "") + " -O2 -fPIC").strip()
     ctx.run_shell_script(configure, args, cwd=build_dir, name="alsa-configure", env=env)
     print(f"[{ctx.target.name}] build alsa", flush=True)
     ctx.run(["make", f"-j{ctx.jobs}"], cwd=build_dir, env=env, name="alsa-build")
