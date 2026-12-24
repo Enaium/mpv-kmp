@@ -82,9 +82,9 @@ SOURCES = {
         "821ac9710d2c073eaf13e1b1895a9c9aa66c1157a99635c639fbff65cdbdd732",
     ),
     "fontconfig": Source(
-        "fontconfig-2.18.4.tar.gz",
-        "https://gitlab.freedesktop.org/fontconfig/fontconfig/-/archive/2.18.4/fontconfig-2.18.4.tar.gz",
-        "cecf4125622ed674d5630b6deaeff43e3695afe197bdcc560363a1820d858112",
+        "fontconfig-2.17.1.tar.gz",
+        "https://gitlab.freedesktop.org/fontconfig/fontconfig/-/archive/2.17.1/fontconfig-2.17.1.tar.gz",
+        "82e73b26adad651b236e5f5d4b3074daf8ff0910188808496326bd3449e5261d",
     ),
     "alsa": Source(
         "alsa-lib-1.2.14.tar.bz2",
@@ -575,6 +575,12 @@ def extract_stripped(archive: Path, dest: Path) -> None:
                     os.chmod(target, member.mode & 0o777)
                 except OSError:
                     pass
+                # Preserve release tarball timestamps so generated autotools
+                # files stay newer than configure.ac/Makefile.am as shipped.
+                try:
+                    os.utime(target, (member.mtime, member.mtime))
+                except OSError:
+                    pass
             elif member.issym():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 try:
@@ -809,8 +815,7 @@ def build_fontconfig(ctx: BuildContext, source: Path) -> None:
     options = [
         "-Ddoc=disabled", "-Ddoc-txt=disabled", "-Ddoc-man=disabled",
         "-Ddoc-html=disabled", "-Ddoc-pdf=disabled", "-Dnls=disabled",
-        "-Dtests=disabled", "-Dtests-bwrap=disabled",
-        "-Dtests-external-fonts=disabled", "-Dtools=disabled",
+        "-Dtests=disabled", "-Dtools=disabled",
         "-Dcache-build=disabled", "-Dxml-backend=expat",
         "-Diconv=disabled", "-Dfontations=disabled",
     ]

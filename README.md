@@ -38,7 +38,7 @@ single self-contained `libmpv.a` for each target:
   libraries);
 - libplacebo 7.387.0, libass 0.17.5, FreeType 2.15.0, FriBidi 1.0.18 and
   HarfBuzz 15.1.0;
-- Fontconfig 2.18.4 + Expat 2.7.3 on Linux/Android, ALSA 1.2.14 on Linux;
+- Fontconfig 2.17.1 + Expat 2.7.3 on Linux/Android, ALSA 1.2.14 on Linux;
 - CoreAudio on macOS, WASAPI on Windows, AudioTrack/OpenSL ES on Android.
 
 The Gradle tasks `prepareMpvStaticSources` and `buildStaticMpv_<target>` drive
