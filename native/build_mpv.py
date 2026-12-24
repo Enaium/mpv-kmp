@@ -1296,6 +1296,7 @@ def stage_cpp_runtime(ctx: BuildContext, output_dir: Path) -> None:
         wanted.append(("libgcc.a", "libgcc_runtime.a", True))
     if target.system == "windows":
         wanted += [
+            ("libgcc_eh.a", "libgcc_eh_runtime.a", True),
             ("libgcc.a", "libgcc_runtime.a", True),
             # K/N already links its own winpthread runtime; embedding another
             # copy causes duplicate pthread symbols in the final link.

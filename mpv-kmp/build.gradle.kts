@@ -93,6 +93,7 @@ kotlin {
                 add("libgcc_runtime.a")
             }
             if (targetName.startsWith("mingw")) {
+                add("libgcc_eh_runtime.a")
                 add("libgcc_runtime.a")
                 add("libshcore_runtime.a")
                 add("libpathcch_runtime.a")
