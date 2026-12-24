@@ -1168,7 +1168,10 @@ def build_linux_compat(ctx: BuildContext) -> Path | None:
     cc = ((ctx.tools or {}).get("cc") or find_executable("gcc")
           or find_executable("cc") or "cc")
     ar = (ctx.tools or {}).get("ar") or find_executable("ar") or "ar"
-    ctx.run([cc, "-c", "-std=gnu11", "-fPIC", str(source), "-o", str(obj)], name="linux-compat")
+    ctx.run(
+        [cc, "-c", "-std=gnu11", "-fPIC", "-fvisibility=hidden", str(source), "-o", str(obj)],
+        name="linux-compat",
+    )
     if archive.exists():
         archive.unlink()
     ctx.run([ar, "rcs", str(archive), str(obj)], name="linux-compat-archive")
