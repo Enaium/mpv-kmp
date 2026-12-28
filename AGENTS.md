@@ -5,7 +5,7 @@
 `mpv-kmp` is a Kotlin Multiplatform binding for libmpv 0.42.0
 (`b0841e8c4d156b8403dc1876c4cbd9011eb583f3`, git submodule `mpv/`).
 The library version is `<kmp-version>-fixed.<libmpv-version>`; bump the
-left-hand revision when publishing a new build (currently `1.0.2-fixed.0.42.0`
+left-hand revision when publishing a new build (currently `1.0.3-fixed.0.42.0`
 in `build.gradle.kts`).
 
 ## Project layout
@@ -59,9 +59,17 @@ the script. Sources are verified by SHA-256 and cached under
 - Linux static archives include compatibility shims in `native/linux_compat.c`
   for K/N's older glibc sysroot (C23 `__isoc23_*`, `getentropy`,
   `arc4random*`, `__libc_single_threaded`, `fcntl64`, float128 entry points).
-  Keep them weak so multiple klibs can link into one executable. Linux ARM64
-  also embeds `libgcc_runtime.a`; MinGW embeds `libgcc_eh_runtime.a`,
-  `libgcc_runtime.a`, and shcore/pathcch import libraries.
+  Keep them weak so multiple klibs can link into one executable. Linux embeds
+  `libstdc++_runtime.a` (and ARM64 also `libgcc_runtime.a`); MinGW embeds only
+  the `libstdc++` floating-point `to_chars`/`from_chars` objects
+  (`floating_from_chars.o`, `floating_to_chars.o`; a full newer `libstdc++`
+  overrides Kotlin/Native's older C++ runtime and makes its GC spin), plus
+  `libgcc_eh_runtime.a`, `libgcc_runtime.a`, `libmingw_compat_runtime.a`
+  (Win32 implementations of modern MinGW `clock_gettime64`/`nanosleep64`/
+  `fstat64` in `native/mingw_compat.c`), and shcore/pathcch import libraries.
+  Windows dependencies are compiled with `-D__USE_MINGW_ANSI_STDIO=1` so
+  MinGW's C99 stdio wrappers are used instead of msvcrt's truncating
+  `vsnprintf`; K/N's older `libmingwex` provides those wrappers.
 
 The static configuration intentionally disables optional features that would
 add large external dependency trees or GPU driver surfaces (Vulkan/OpenGL/
@@ -179,7 +187,7 @@ in a runner-local venv and build gperf from source instead of running Homebrew,
 because the Intel macOS 15 image has no Sequoia bottle for `gperf`/`cmake`.
 
 The npm package version is the project version verbatim
-(`1.0.2-fixed.0.42.0`). `:mpv-kmp:publishWasmNpm` publishes it locally; provide
+(`1.0.3-fixed.0.42.0`). `:mpv-kmp:publishWasmNpm` publishes it locally; provide
 the token with `-Pnpm.publish.key=<token>`, `npm.publish.key` in
 `~/.gradle/gradle.properties`, or `NODE_AUTH_TOKEN`. Use
 `-Pnpm.provenance=true` from CI and `-Pnpm.publish.dryRun=true` to validate the

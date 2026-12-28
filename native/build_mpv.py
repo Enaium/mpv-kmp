@@ -684,6 +684,16 @@ def make_cross_file(ctx: BuildContext) -> Path | None:
         "[built-in options]",
         "buildtype = 'release'",
         "default_library = 'static'",
+    ]
+    if target.system == "windows":
+        # Kotlin/Native links against an older MinGW CRT whose msvcrt-style
+        # vsnprintf returns -1 on truncation. Use MinGW's own stdio wrappers
+        # (provided by the older libmingwex) for C99 behavior.
+        lines += [
+            "c_args = ['-D__USE_MINGW_ANSI_STDIO=1']",
+            "cpp_args = ['-D__USE_MINGW_ANSI_STDIO=1']",
+        ]
+    lines += [
         "[binaries]",
     ]
 
@@ -1014,7 +1024,11 @@ def build_ffmpeg(ctx: BuildContext, source: Path) -> None:
                 f"--cc={tools['cc']}",
                 f"--cxx={tools['cxx']}",
             ]
-        args += ["--disable-iconv"]
+        args += [
+            "--disable-iconv",
+            f"--extra-cflags=-D__USE_MINGW_ANSI_STDIO=1",
+            f"--extra-cxxflags=-D__USE_MINGW_ANSI_STDIO=1",
+        ]
     elif target.system == "android":
         assert tools is not None
         ff_arch = target.ffmpeg_arch
@@ -1255,13 +1269,67 @@ def merge_archives(ctx: BuildContext, output: Path) -> None:
         ctx.run([ranlib, str(output)], name="ranlib")
 
 
+def stage_mingw_libstdcxx_charconv(ctx: BuildContext, source: Path, destination: Path) -> None:
+    """Stages only MinGW libstdc++'s floating-point charconv objects.
+
+    Kotlin/Native's MinGW runtime already links its own older libstdc++.
+    Embedding the full newer archive resolves core C++ runtime symbols from
+    the newer library while the K/N runtime was built against the old one,
+    which makes the K/N GC spin on its first collection. libplacebo only needs
+    the newer floating-point to_chars/from_chars, so embed just those objects
+    and leave the rest to K/N's sysroot. The two objects define only charconv
+    entry points and do not overlap any symbol in K/N's GCC 9 libstdc++.
+    """
+    ar = (ctx.tools or {}).get("ar") or find_executable("ar") or "ar"
+    members = ("floating_from_chars.o", "floating_to_chars.o")
+    work = ctx.build_root / "libstdcxx-charconv"
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    listing = subprocess.run(
+        [ar, "t", str(source)],
+        cwd=str(work),
+        env=ctx.base_env,
+        capture_output=True,
+        text=True,
+    )
+    if listing.returncode != 0:
+        die(f"ar t failed for {source}: {listing.stderr.strip()}")
+    available = set(listing.stdout.splitlines())
+    missing = [member for member in members if member not in available]
+    if missing:
+        die(f"{source} is missing expected charconv objects: {', '.join(missing)}")
+    ctx.run([ar, "x", str(source), *members], cwd=work, name="extract-mingw-charconv")
+    if destination.exists():
+        destination.unlink()
+    ctx.run([ar, "rcs", str(destination), *members], cwd=work, name="stage-mingw-charconv")
+
+
+def stage_mingw_compat(ctx: BuildContext, output_dir: Path) -> None:
+    """Stages Windows CRT shims required by MinGW-built FFmpeg objects."""
+    source = ROOT / "native" / "mingw_compat.c"
+    obj = ctx.build_root / "mingw_compat.o"
+    archive = output_dir / "libmingw_compat_runtime.a"
+    cc = (ctx.tools or {}).get("cc") or find_executable("gcc") or "gcc"
+    ar = (ctx.tools or {}).get("ar") or find_executable("ar") or "ar"
+    ctx.run(
+        [cc, "-c", "-O2", "-D__USE_MINGW_ANSI_STDIO=1", str(source), "-o", str(obj)],
+        name="mingw-compat",
+    )
+    if archive.exists():
+        archive.unlink()
+    ctx.run([ar, "rcs", str(archive), str(obj)], name="mingw-compat-archive")
+    print(f"[{ctx.target.name}] staged MinGW CRT compatibility shim: {archive.name}", flush=True)
+
+
 def stage_cpp_runtime(ctx: BuildContext, output_dir: Path) -> None:
     """Stages the C++ runtime that the embedded C++ dependencies need.
 
     Kotlin/Native does not ship a libstdc++ matching the host/cross GCC that
-    compiled HarfBuzz and libplacebo (Linux/MinGW). Copy the matching static
-    runtime next to libmpv.a and embed it into the klib with cinterop. macOS
-    and Android use their system/NDK libc++ and need no extra archive here.
+    compiled HarfBuzz and libplacebo. Copy the matching static runtime next to
+    libmpv.a and embed it into the klib with cinterop; for MinGW only the
+    floating-point charconv subset is staged to preserve K/N's C++ runtime.
+    macOS and Android use their system/NDK libc++ and need no extra archive.
     """
     target = ctx.target
     if target.system not in ("linux", "windows"):
@@ -1289,12 +1357,20 @@ def stage_cpp_runtime(ctx: BuildContext, output_dir: Path) -> None:
         path = Path(value)
         return path if path.is_file() else None
 
-    wanted: list[tuple[str, str, bool]] = [("libstdc++.a", "libstdc++_runtime.a", True)]
+    wanted: list[tuple[str, str, bool]] = []
+    if target.system == "linux":
+        wanted.append(("libstdc++.a", "libstdc++_runtime.a", True))
     if target.system == "linux" and target.cpu_family == "aarch64":
         # GCC compiles aarch64 code with outline atomics by default; the
         # helpers live in libgcc.a, which K/N's older Linux sysroot lacks.
         wanted.append(("libgcc.a", "libgcc_runtime.a", True))
     if target.system == "windows":
+        libstdcxx = tool_library("libstdc++.a")
+        if libstdcxx is None:
+            die(f"could not locate libstdc++.a via {cxx} for {target.name}")
+        stage_mingw_libstdcxx_charconv(ctx, libstdcxx, output_dir / "libstdc++_runtime.a")
+        print(f"[{target.name}] staged MinGW libstdc++ charconv runtime: libstdc++_runtime.a", flush=True)
+        stage_mingw_compat(ctx, output_dir)
         wanted += [
             ("libgcc_eh.a", "libgcc_eh_runtime.a", True),
             ("libgcc.a", "libgcc_runtime.a", True),

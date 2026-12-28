@@ -2,7 +2,7 @@
 
 Kotlin Multiplatform bindings for [libmpv](https://github.com/mpv-player/mpv), pinned to **mpv 0.42.0** (`b0841e8c4d156b8403dc1876c4cbd9011eb583f3`).
 
-Library version: **`1.0.2-fixed.0.42.0`** (`<kmp-version>-fixed.<libmpv-version>`).
+Library version: **`1.0.3-fixed.0.42.0`** (`<kmp-version>-fixed.<libmpv-version>`).
 
 The same Kotlin API works on JVM, Android, macOS, Linux, Windows and the web.
 Native, JVM and Android artifacts bundle libmpv statically; no system libmpv

@@ -83,9 +83,10 @@ kotlin {
         val canBuild = MpvStatic.isBuildable(rootProject, targetName)
         val embeddedLibraries = buildList {
             add("libmpv.a")
-            // HarfBuzz and libplacebo use C++; embed the matching static GNU
-            // runtime so the final Kotlin/Native link does not depend on the
-            // old libstdc++ in K/N's Linux/MinGW sysroot.
+            // HarfBuzz and libplacebo use C++. Linux embeds the matching GNU
+            // libstdc++ runtime; MinGW embeds only libstdc++'s floating-point
+            // charconv objects so it does not override Kotlin/Native's older
+            // libstdc++ and break its GC.
             if (targetName.startsWith("linux") || targetName.startsWith("mingw")) {
                 add("libstdc++_runtime.a")
             }
@@ -95,6 +96,7 @@ kotlin {
             if (targetName.startsWith("mingw")) {
                 add("libgcc_eh_runtime.a")
                 add("libgcc_runtime.a")
+                add("libmingw_compat_runtime.a")
                 add("libshcore_runtime.a")
                 add("libpathcch_runtime.a")
             }

@@ -10,8 +10,8 @@ headers = mpv/client.h mpv/render.h mpv/render_gl.h mpv/stream_cb.h
 # The client API is stable across mpv versions (MPV_CLIENT_API_VERSION 2.6 in
 # 0.42.0).
 linkerOpts.osx = -framework CoreFoundation -framework CoreAudio -framework AudioUnit -framework AudioToolbox -framework ApplicationServices -framework CoreText -liconv -lm -lc++ -lpthread -ldl
-# The matching libstdc++/libgcc archives (plus shcore/pathcch import
-# libraries for MinGW) are embedded in the klib by build.gradle.kts.
+# The matching libstdc++/libgcc archives, MinGW CRT compatibility shim and
+# shcore/pathcch import libraries are embedded in the klib by build.gradle.kts.
 linkerOpts.linux = -lm -ldl -lpthread -lrt
 linkerOpts.mingw = -lm -lws2_32 -lbcrypt -lsecur32 -lncrypt -lcrypt32 -lole32 -loleaut32 -luuid -lstrmiids -lavrt -lwinmm -lntdll -luser32 -lgdi32 -ldwmapi -luxtheme -lversion -limm32 -lshell32 -lshlwapi -ldwrite -lksuser
 linkerOpts.android = -lm -llog -landroid -lOpenSLES -ldl
