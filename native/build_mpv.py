@@ -982,6 +982,7 @@ def build_ffmpeg(ctx: BuildContext, source: Path) -> None:
         ]
         if target.cpu_family != host_arch() or host_system() != "darwin":
             args += [
+                "--enable-cross-compile",
                 f"--extra-cflags=-arch {ff_arch}",
                 f"--extra-ldflags=-arch {ff_arch}",
                 "--host-cc=clang",
