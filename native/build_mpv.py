@@ -965,8 +965,8 @@ def build_ffmpeg(ctx: BuildContext, source: Path) -> None:
         "--disable-sdl2",
         "--disable-xlib",
         "--disable-libxcb",
-        "--enable-gpl",
     ]
+    # FFmpeg defaults to LGPL; do not enable GPL codecs/components.
     env = dict(ctx.base_env)
     native_ff_arch = {
         "aarch64": "arm64",
@@ -1104,7 +1104,8 @@ def mpv_options(ctx: BuildContext) -> list[str]:
     target = ctx.target
     options = [
         "-Dlibmpv=true", "-Dcplayer=false", "-Dtests=false", "-Dbuild-date=false",
-        "-Dgpl=true",
+        # LGPL 2.1+ configuration; GPL-only features stay disabled below.
+        "-Dgpl=false",
         "-Dcdda=disabled", "-Dcplugins=disabled", "-Ddvbin=disabled",
         "-Ddvda=disabled", "-Ddvdnav=disabled", "-Diconv=disabled",
         "-Djavascript=disabled", "-Djpeg=disabled", "-Dlcms2=disabled",

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
 #ifndef MPV_KMP_SDLSCALE_H
 #define MPV_KMP_SDLSCALE_H
 

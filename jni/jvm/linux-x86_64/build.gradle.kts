@@ -152,8 +152,8 @@ mavenPublishing {
         inceptionYear.set("2026")
         licenses {
             license {
-                name.set("GPL-2.0-or-later")
-                url.set("https://www.gnu.org/licenses/gpl-2.0.html")
+                name.set("LGPL-2.1-or-later")
+                url.set("https://www.gnu.org/licenses/lgpl-2.1.html")
                 distribution.set("repo")
             }
         }

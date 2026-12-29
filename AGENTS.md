@@ -5,7 +5,7 @@
 `mpv-kmp` is a Kotlin Multiplatform binding for libmpv 0.42.0
 (`b0841e8c4d156b8403dc1876c4cbd9011eb583f3`, git submodule `mpv/`).
 The library version is `<kmp-version>-fixed.<libmpv-version>`; bump the
-left-hand revision when publishing a new build (currently `1.0.3-fixed.0.42.0`
+left-hand revision when publishing a new build (currently `1.0.4-fixed.0.42.0`
 in `build.gradle.kts`).
 
 ## Project layout
@@ -77,6 +77,11 @@ D3D11 GPU renderers, libplacebo shader compilers, libcurl/TLS, scripting,
 optical discs, and external codec libraries). Software decoding, audio output,
 subtitles (CoreText/DirectWrite/Fontconfig), the software render API, and the
 full client API/event system are available.
+
+mpv is built with `-Dgpl=false` and FFmpeg without `--enable-gpl`, producing
+the LGPL-2.1-or-later configuration. Keep GPL-only mpv options disabled (for
+example `cdda`, `dvbin`, `dvda`, `dvdnav`, `x11`, `direct3d`, `caca`,
+`jack`, `oss-audio`) when changing `mpv_options`.
 
 ## Build requirements
 
@@ -187,7 +192,7 @@ in a runner-local venv and build gperf from source instead of running Homebrew,
 because the Intel macOS 15 image has no Sequoia bottle for `gperf`/`cmake`.
 
 The npm package version is the project version verbatim
-(`1.0.3-fixed.0.42.0`). `:mpv-kmp:publishWasmNpm` publishes it locally; provide
+(`1.0.4-fixed.0.42.0`). `:mpv-kmp:publishWasmNpm` publishes it locally; provide
 the token with `-Pnpm.publish.key=<token>`, `npm.publish.key` in
 `~/.gradle/gradle.properties`, or `NODE_AUTH_TOKEN`. Use
 `-Pnpm.provenance=true` from CI and `-Pnpm.publish.dryRun=true` to validate the

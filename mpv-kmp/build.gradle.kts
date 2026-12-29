@@ -209,8 +209,8 @@ mavenPublishing {
 
         licenses {
             license {
-                name.set("GPL-2.0-or-later")
-                url.set("https://www.gnu.org/licenses/gpl-2.0.html")
+                name.set("LGPL-2.1-or-later")
+                url.set("https://www.gnu.org/licenses/lgpl-2.1.html")
                 distribution.set("repo")
             }
         }
@@ -275,7 +275,7 @@ val assembleWasmNpm by tasks.registering {
               "name": "@enaium/mpv-kmp",
               "version": "$npmPackageVersion",
               "description": "Kotlin/Wasm browser backend for the mpv-kmp MPVWeb API",
-              "license": "GPL-2.0-or-later",
+              "license": "LGPL-2.1-or-later",
               "author": "Enaium",
               "type": "module",
               "keywords": [
